@@ -259,8 +259,9 @@ like any other, so it can be changed with EDIT.
 
 The previews show the tile at its size, its group of four and the tile three by three, to see how it joins itself. The group is the four tiles
 with the same number divided by 4 (for tile 81: 80 and 81 above 82 and 83, the order in which an actor of two by two sprites takes them), to
-see how four make a bigger tile; a click on one of them draws it. With tiles of 16 pixels there is room for the group and the three by three
-only one above the other, so they touch. The sprites have the one preview, at its size.
+see how four make a bigger tile; a click on one of them draws it. With tiles of 16 pixels the FLAG label is left out, to make room for a row
+between the group and the three by three; the status line names the flag under the pointer. The sprites (and the animation tables) have the
+sprite at its size and its group of four, which is an actor of two by two sprites, as a game would show it.
 
 - **The mouse**: the left button draws with colour A, the right with colour B (see-through at first, so it rubs out), the middle one picks up
   the colour under it. A click on a swatch makes it A (left) or B (right); the wheel over the palette changes A. A line, rectangle or box is

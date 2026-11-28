@@ -3606,7 +3606,7 @@ static void test_editor_keys_tab(void)
     fresh();
     keys_seen_at = 10;
     editor_run("KS.TGF\n8\n", ".{F2}.....{F4}.....{ESC}...{ESC}.n", script_keys_spr);
-    CHECK(image[16][128] == 70 && keys_seen[16][128] == 255);
+    CHECK(image[16][128] == 70 && keys_seen[16][128] == 255 && image[16][144] == 70 && keys_seen[16][144] == 255);   /* (and the group) */
 
     /* the lines: 19 characters at most, and only those the editor puts in tiles */
     run_check("local f = io.open(\"draw.lua\") local src = f:read(\"a\") f:close()\n"
@@ -3663,17 +3663,59 @@ static void test_editor_group(void)
     CHECK(printed("group 70 70 0"));
 
     fresh();
-    editor_run("GROUP16.TGF\n16\n", "..{PGDN}{PGDN}{PGDN}{PGDN}{PGDN}......^S.{ESC}", script_group16);
+    editor_run("GROUP16.TGF\n16\n", "..{PGDN}{PGDN}{PGDN}{PGDN}{PGDN}....11^S.{ESC}", script_group16);   /* (1 twice: the flags drawn last) */
     shot("editor_group16");
     CHECK(image[32][160] == 70 && image[16][160] == 250 && image[16][176] == 250);           /* tile 6 bottom left of 4 to 7 */
-    CHECK(image[16][128] == 70 && image[48][128] == 70 && image[80][160] == 70);              /* itself; three by three at 128, 48 */
+    CHECK(image[16][128] == 70 && image[64][128] == 70 && image[96][160] == 70);              /* itself; three by three at 128, 64 ... */
+    int gap = 0;
+    for (int y = 48; y < 64; y++)
+        for (int x = 128; x < 192; x++)
+            gap += image[y][x] != 248;
+    CHECK(gap == 0);                                                                          /* ... with an empty row above it, */
+    int letters = 0;
+    for (int y = 96; y < 112; y++)
+        for (int x = 128; x < 192; x++)
+            letters += image[y][x] == 252;
+    CHECK(letters == 0);                                                                      /* and no FLAG label (white letters) where it was */
     run_check("gfx(16) loadgfx(\"GROUP16.TGF\")\n"
               "print(\"group16 \" .. tilepix(6, 0, 0))\n");
     CHECK(printed("group16 70"));
 }
 
+/* the sprites (F2 at frame 2): sprite 0 drawn at (0, 0) at 4; a click on its group (at 144, 16) bottom right, sprite 3, at 7; sprite 3 drawn at
+ * (7, 7) at 10; the screen kept at 12, before F1 (at 13) goes back to the tiles */
+static void script_group_spr(int f)
+{
+    script_keys_tab(f);
+    if (f == 4)
+        mouse_to(PIXEL_AT(8, 0, 0), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 7)
+        mouse_to(152 + 3, 24 + 3, PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 10)
+        mouse_to(PIXEL_AT(8, 7, 7), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 5 || f == 8 || f == 11)
+        mouse_to(mouse_x, mouse_y, 0, 0);
+}
+
+/* The group of four of the sprites: an actor of two by two sprites beside the sprite, a click on one draws it; not there with the tiles */
+static void test_editor_group_sprites(void)
+{
+    fresh();
+    keys_seen_at = 12;
+    editor_run("GSPR.TGF\n8\n", ".{F2}..........{F1}..^S.{ESC}", script_group_spr);
+    CHECK(image[16][144] == 250 && image[16][128] == 250);                                    /* the tiles: their group (tile 0 empty) */
+    memcpy(image, keys_seen, sizeof image);
+    shot("editor_group_spr");
+    CHECK(keys_seen[16][144] == 70 && keys_seen[24 + 7][152 + 7] == 70 && keys_seen[16][152] == 250);   /* sprite 0 top left, 3 bottom right */
+    CHECK(keys_seen[16 + 7][128 + 7] == 70 && keys_seen[16][128] == 250);                    /* sprite 3 itself */
+    run_check("gfx(8) loadgfx(\"GSPR.TGF\")\n"
+              "print(\"gspr \" .. sprpix(0, 0, 0) .. \" \" .. sprpix(3, 7, 7) .. \" \" .. sprpix(3, 0, 0))\n");
+    CHECK(printed("gspr 70 70 0"));
+}
+
 static void test_editor(void)
 {
+    test_editor_group_sprites();
     test_editor_group();
     test_editor_keys_tab();
     test_editor_new8();

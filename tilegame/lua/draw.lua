@@ -2,8 +2,8 @@
 -- reads and savegfx writes). RUN it and give the file's name; a file that is not there is made, with tiles of 8 or 16 pixels.
 --
 -- The mouse: the left button draws with colour A, the right one with colour B (see-through at first, so it rubs out), the middle one picks up the
--- colour under it. Click a tile or sprite in the sheet on the right to draw it (or a tile of the group of four, 4n to 4n + 3, shown two by two
--- above the tile three by three), a colour in the palette to make it A (left) or B (right), a letter along the bottom for what it stands for. The wheel turns the sheet's pages (tiles of 16 pixels), and changes colour A over the palette and an
+-- colour under it. Click a tile or sprite in the sheet on the right to draw it (or one of its group of four, 4n to 4n + 3, shown two by two beside
+-- its preview), a colour in the palette to make it A (left) or B (right), a letter along the bottom for what it stands for. The wheel turns the sheet's pages (tiles of 16 pixels), and changes colour A over the palette and an
 -- animation frame's time over the frames. Without a mouse the arrow keys move the pointer (a pixel at a time over the drawing), space is the left
 -- button and Enter the right one.
 --
@@ -145,7 +145,8 @@ local rgb_edit, chan = false, 1    -- the colour A editor, and which of red, gre
 local rgb_before                   -- colour A as it was when the editor opened
 local ask                          -- a question on the status line: "quit" or "open"
 local anim_n, anim_sel = 1, 1      -- the animation table, and its frame
-local actor_id
+local actor_id                     -- the preview of the sprite (or the animation playing)
+local group_id                     -- the sprite's group of four: an actor of two by two sprites, as a game would show them
 local quit = false
 local keys_page                    -- the page of the keys tab being shown (F4), over the tab `tab`; nil when it is not
 local key_places, key_pages        -- where each line of KEYS goes, {page, x, y}, and how many pages there are
@@ -362,11 +363,11 @@ end
 local function draw_flags()
   layer(1)
   if tab ~= "tile" then
-    say(128, 96, "", 4)
+    if S == 8 then say(128, 96, "", 4) end
     fill1(128, 112, 64, 32, T_PANEL)
     return
   end
-  say(128, 96, "FLAG", 4)
+  if S == 8 then say(128, 96, "FLAG", 4) end   -- (with tiles of 16 its row is the three by three's; the status line names a flag under the pointer)
   local f = settileflags(cur.tile)
   for k = 0, 7 do
     layer(1)
@@ -374,34 +375,41 @@ local function draw_flags()
   end
 end
 
--- The previews, right of the drawing: the tile or sprite at its size at 128, 16; with tiles, its group of four (4n to 4n + 3, two by two in the
--- order a big actor takes sprites: 4n, 4n + 1 above 4n + 2, 4n + 3) beside it, and the tile three by three below them, to see how they join.
+-- The previews, right of the drawing: the tile or sprite at its size at 128, 16; its group of four beside it (4n to 4n + 3, two by two in the
+-- order a big actor takes sprites: 4n, 4n + 1 above 4n + 2, 4n + 3; for sprites, an actor of that size); with tiles, the tile three by three below
+-- them, to see how they join.
 local function group_x() return 128 + 2 * S end
-local function nine_y() return S == 8 and 40 or 48 end
+-- (with tiles of 16 there is no FLAG label: the three by three takes its row, so that there is a row between it and the group)
+local function nine_y() return S == 8 and 40 or 64 end
+local function previews_h() return S == 8 and 80 or 96 end   -- the previews' height from 16
 
--- The tile of the group of four under the pixel x, y, if the group is there.
+-- The tile or sprite of the group of four under the pixel x, y, if the group is there.
 local function group_at(x, y)
   local x4 = group_x()
-  if tab == "tile" and not keys_page and x >= x4 and x < x4 + 2 * S and y >= 16 and y < 16 + 2 * S then
-    return cur.tile - cur.tile % 4 + ((y - 16) // S) * 2 + (x - x4) // S
+  if not keys_page and x >= x4 and x < x4 + 2 * S and y >= 16 and y < 16 + 2 * S then
+    return item() - item() % 4 + ((y - 16) // S) * 2 + (x - x4) // S
   end
 end
 
 local function draw_preview()
-  fill1(128, 16, 64, 80, T_PANEL)
+  fill1(128, 16, 64, previews_h(), T_PANEL)
   layer(2)
-  tilefill(128 // S, 16 // S, 64 // S, 80 // S, T_BLANK)
+  tilefill(128 // S, 16 // S, 64 // S, previews_h() // S, T_BLANK)
+  local x4, g = group_x(), item() - item() % 4
   fill1(128, 16, S, S, T_CHECK)
+  fill1(x4, 16, 2 * S, 2 * S, T_CHECK)
   if tab == "tile" then
-    local x4, y9, g = group_x(), nine_y(), cur.tile - cur.tile % 4
-    fill1(x4, 16, 2 * S, 2 * S, T_CHECK)
+    local y9 = nine_y()
     fill1(128, y9, 3 * S, 3 * S, T_CHECK)
     layer(2)
     tile(128 // S, 16 // S, cur.tile)
     for k = 0, 3 do tile(x4 // S + k % 2, 16 // S + k // 2, g + k) end
     tilefill(128 // S, y9 // S, 3, 3, cur.tile)
     actorhide(actor_id, true)
+    actorhide(group_id, true)
   else
+    actorhide(group_id, false)
+    actortile(group_id, g)
     actorhide(actor_id, false)
     actorpos(actor_id, 128, 16)
     if tab == "anim" then
@@ -512,6 +520,7 @@ local function draw_keys()
     tilefill(0, 1, 320 // S, 240 // S - 1, T_BLANK)
   end
   actorhide(actor_id, true)
+  actorhide(group_id, true)
   for j, line in ipairs(KEYS) do
     local p = key_places[j]
     if p[1] == keys_page then
@@ -1154,7 +1163,7 @@ local function hover()
   elseif x >= 192 and y >= 16 and y < 144 then
     return string.format("%s %03d", tab == "tile" and "TILE" or "SPRITE", (top[kind()] + (y - 16) // S) * SHEETC + (x - 192) // S)
   elseif group_at(x, y) then
-    return string.format("TILE %03d OF %03d-%03d", group_at(x, y), cur.tile - cur.tile % 4, cur.tile - cur.tile % 4 + 3)
+    return string.format("%03d OF GROUP %03d-%03d", group_at(x, y), item() - item() % 4, item() - item() % 4 + 3)
   elseif tab ~= "anim" and x < 128 and y >= 160 and y < 224 then
     local c = ((y - 160) // 4) * 16 + x // 8
     local r, g, b = palette(c)
@@ -1235,6 +1244,8 @@ start = function(name, size, exists, font_tiles)
   layer(4)
   tile(0, 0, T_POINTER)
   actor_id = actor(0, 128, 16)
+  group_id = actor(0, group_x(), 16)
+  actorsize(group_id, 2, 2)
   mouse(mx, my)
   shown_status = nil
   draw_all()
