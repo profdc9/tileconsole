@@ -5,7 +5,7 @@
 --   arrows the notes of a chord on a wavetable voice, each for 150 ms
 --   Start  a drum, made with sample() from a table of numbers
 --   B      ends the program
--- On the keyboard: Z X A S are A B X Y, Return is Start.
+-- On the keyboard: X Z A S are A B X Y, Return is Start.
 
 gfx(8)
 palette("1", 50, 50, 70)        -- a square while its voice is quiet
