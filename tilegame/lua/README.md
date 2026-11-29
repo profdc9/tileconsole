@@ -165,7 +165,7 @@ characters in working tiles are left out of files.
 | `tile(x, y, n [, flip])` | the tile at x, y (tile coordinates) is n; flip 1 mirrors it across, 2 down, 3 both |
 | `gettile(x, y)`, `tilefill(x, y, w, h, n)` | the tile number there, and a block of one tile |
 | `tilestr(x, y, w, s [, offset])` | the bytes of the string, plus the offset (0 if not given), are tile numbers put in the map one after the other, w to a row from x, y and then the next row (`"\0"` is tile 0). The tile of every byte must be 0 to 255, or nothing is changed |
-| `camera(x, y)` | the main camera: the pixel of the solid layer at the top left of the screen (any numbers, negative too; outside the map is empty). The other layers follow it (`parallax`) |
+| `camera(x, y)` | the main camera: the pixel of the solid layer at the top left of the screen (any numbers, negative too; outside a map that does not `wrap` is tile 0 everywhere: blank if tile 0 is, or a border, sea or sky drawn in it). The other layers follow it (`parallax`) |
 | `camx()`, `camy()` | where the camera is (see `wrap`) |
 | `follow(a [, dead_w, dead_h [, smooth]])` | from now on the camera follows actor `a` each frame, keeping the middle of the actor in the middle of the screen. A dead zone (`dead_w` by `dead_h` pixels in the middle of the screen) lets the actor move inside it without the camera moving; `smooth` n makes it cover 1/(n+1) of the way each frame (0: all of it). A map that does not repeat keeps the camera inside it (a map smaller than the screen is centred), one that repeats goes the short way round the seam. `follow(nil)` stops it, as does freeing the actor |
 | `followlimit(on)` | whether `follow` keeps the camera inside a map that does not repeat (true at first) |

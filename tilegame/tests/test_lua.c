@@ -3713,8 +3713,39 @@ static void test_editor_group_sprites(void)
     CHECK(printed("gspr 70 70 0"));
 }
 
+static void script_tile0(int f)
+{
+    if (f == 1)
+        mouse_to(160, 120, 0, 0);
+    else if (f == 8)
+        mouse_to(PIXEL_AT(8, 2, 3), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);   /* the fill, with colour A (70): all of tile 0 */
+    else if (f == 9)
+        mouse_to(mouse_x, mouse_y, 0, 0);
+    else if (f == 12)
+        mouse_to(300, 200, 0, 0);                                        /* the pointer away from the drawing */
+}
+
+/* Tile 0 drawn on shows only where the editor puts it (the sheet, the previews), not everywhere: the pointer's layer has no edge on the screen */
+static void test_editor_tile0(void)
+{
+    fresh();
+    editor_run("ZERO.TGF\n8\n", "..,.f..........^S.{ESC}", script_tile0);
+    shot("editor_tile0");
+    int outside = 0;
+    for (int y = 0; y < TG_HEIGHT; y++)
+        for (int x = 0; x < TG_WIDTH; x++)
+            outside += (x >= 128 || y < 16 || y >= 144) && image[y][x] == 70;
+    CHECK(outside > 600 && outside < 2000);   /* the sheet's tile 0, the 1:1 and its 3 by 3 and group, colour A: about 1000 pixels */
+    CHECK(image[16 + 3 * 16 + 8][2 * 16 + 8] == 70 && image[236][4] != 70 && image[4][316] != 70);
+    CHECK(image[200][300] == 248 && image[202][301] == 252 && image[204][303] == 252 && image[204][304] == 248);   /* the arrow's tip at the pointer */
+    run_check("gfx(8) loadgfx(\"ZERO.TGF\")\n"
+              "print(\"zero \" .. tilepix(0, 0, 0) .. \" \" .. tilepix(0, 7, 7) .. \" \" .. tilepix(1, 0, 0))\n");
+    CHECK(printed("zero 70 70 0"));
+}
+
 static void test_editor(void)
 {
+    test_editor_tile0();
     test_editor_group_sprites();
     test_editor_group();
     test_editor_keys_tab();

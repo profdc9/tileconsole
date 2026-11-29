@@ -1240,9 +1240,12 @@ start = function(name, size, exists, font_tiles)
   for n = 1, 3 do
     newmap(320 // S, 240 // S, n)
   end
-  newmap(1, 1, 4)
+  -- the pointer: in the middle of a map twice the screen's size, all blank, moved by its camera. Outside a map is tile 0, which is the file's
+  -- (drawn on, it would cover the screen), so no edge of this one is ever on the screen.
+  newmap(2 * (320 // S), 2 * (240 // S), 4)
   layer(4)
-  tile(0, 0, T_POINTER)
+  tilefill(0, 0, 2 * (320 // S), 2 * (240 // S), T_BLANK)
+  tile(320 // S, 240 // S, T_POINTER)
   actor_id = actor(0, 128, 16)
   group_id = actor(0, group_x(), 16)
   actorsize(group_id, 2, 2)
@@ -1263,7 +1266,7 @@ while not quit do
     mx, my = x, y
     stroke_move()
   end
-  parallax(4, 0, 0, -mx, -my)
+  parallax(4, 0, 0, 320 - mx, 240 - my)   -- the pointer's tile (at 320, 240 on its map) at mx, my
   local keyclick
   local k = key()
   while k and not quit do
