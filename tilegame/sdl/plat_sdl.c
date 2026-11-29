@@ -29,6 +29,10 @@ static unsigned char_head, char_count;
 static plat_key_event_t key_events[CHAR_QUEUE];        /* key presses with their modifiers, for plat_getkey */
 static unsigned event_head, event_count;
 static SDL_GameController *pad[PLAT_MAX_PLAYERS];     /* the first two controllers are players 0 and 1 */
+static uint32_t pad_opened[PLAT_MAX_PLAYERS];          /* SDL_GetTicks() when each was opened */
+/* A controller is not read for this long after it is opened. Until its first report SDL has every axis at -32768 (a pad just plugged in on
+ * Linux), which would be up and left pressed. */
+#define PAD_SETTLE_MS 250
 static mouse_acc_t mouse;
 
 static uint16_t framebuffer[TG_WIDTH * TG_HEIGHT];          /* the last tile mode frame, one pixel per source pixel */
@@ -69,6 +73,7 @@ static void open_controller(int device_index)
     for (int p = 0; p < PLAT_MAX_PLAYERS; p++)
         if (!pad[p]) {
             pad[p] = c;
+            pad_opened[p] = SDL_GetTicks();
             return;
         }
     SDL_GameControllerClose(c);   /* more than two: not used */
@@ -132,6 +137,9 @@ bool plat_init(void)
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0)
         return false;
     SDL_InitSubSystem(SDL_INIT_AUDIO);   /* a machine without audio can still run the game */
+    /* The controllers count when the window is not the one with the keyboard (SDL ignores them then unless told; the console has no other
+     * window to give them to). The environment variable of the same name still has the last word. */
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);   /* and one without controllers */
     mouse_acc_init(&mouse);
     for (int i = 0; i < SDL_NumJoysticks(); i++)
@@ -355,7 +363,8 @@ uint32_t plat_wait_frame(void)
 
     handle_events();
     for (int p = 0; p < PLAT_MAX_PLAYERS; p++) {
-        const plat_buttons_t was = held[p], is = key_state[p] | (pad[p] ? read_controller(pad[p]) : 0);
+        const bool settled = pad[p] && SDL_GetTicks() - pad_opened[p] >= PAD_SETTLE_MS;
+        const plat_buttons_t was = held[p], is = key_state[p] | (settled ? read_controller(pad[p]) : 0);
         pressed[p] = is & (plat_buttons_t)~was;
         released[p] = was & (plat_buttons_t)~is;
         held[p] = is;

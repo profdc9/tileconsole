@@ -589,10 +589,26 @@ static void test_controllers(void)
         printf("(no virtual game controllers here: controller test skipped)\n");
         return;
     }
+    printf("  virtual game controller attached (device %d)\n", virtual_index);
+    CHECK(SDL_GetHintBoolean(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, SDL_FALSE));   /* it counts when the window has not the keyboard */
+
+    /* Just plugged in, SDL can have the stick right over (every axis -32768 until the pad's first report): not read for a moment */
+    SDL_JoystickSetVirtualAxis(one, SDL_CONTROLLER_AXIS_LEFTX, -32768);
+    SDL_JoystickSetVirtualAxis(one, SDL_CONTROLLER_AXIS_LEFTY, -32768);
+    SDL_JoystickSetVirtualButton(one, SDL_CONTROLLER_BUTTON_A, 1);
+    const uint32_t added = SDL_GetTicks();
     plat_wait_frame();                                                /* the device-added event */
     plat_wait_frame();
+    plat_wait_frame();
+    CHECK(SDL_GetTicks() - added < 200 && plat_buttons(0) == 0 && plat_buttons_pressed(0) == 0);
+    SDL_Delay(300);
+    plat_wait_frame();                                                /* then what it says counts */
+    CHECK(plat_buttons(0) == (PLAT_BTN_A | PLAT_BTN_UP | PLAT_BTN_LEFT) && plat_buttons_pressed(0) == plat_buttons(0));
+    SDL_JoystickSetVirtualAxis(one, SDL_CONTROLLER_AXIS_LEFTX, 0);
+    SDL_JoystickSetVirtualAxis(one, SDL_CONTROLLER_AXIS_LEFTY, 0);
+    SDL_JoystickSetVirtualButton(one, SDL_CONTROLLER_BUTTON_A, 0);
+    plat_wait_frame();
     CHECK(plat_buttons(0) == 0);
-    printf("  virtual game controller attached (device %d)\n", virtual_index);
 
     SDL_JoystickSetVirtualButton(one, SDL_CONTROLLER_BUTTON_A, 1);
     SDL_JoystickSetVirtualButton(one, SDL_CONTROLLER_BUTTON_DPAD_LEFT, 1);
@@ -648,6 +664,7 @@ static void test_controllers(void)
     SDL_Joystick *two = attach_virtual("test pad two");
     CHECK(two != NULL);
     plat_wait_frame();
+    SDL_Delay(300);                                                   /* past its first moment */
     plat_wait_frame();
     SDL_JoystickSetVirtualButton(two, SDL_CONTROLLER_BUTTON_B, 1);
     plat_wait_frame();
