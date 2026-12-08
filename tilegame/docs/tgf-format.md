@@ -1,7 +1,7 @@
 # TGF: the tile game's graphics and map files
 
 One file format for what the game layer holds (`lua/tl_game.c`): the palette, the tiles and sprites, the tiles' flags, the animation
-tables, the character table (which tiles are which letters) and the maps of the layers. The sprite and tile editor writes it; `loadgfx` and `loadmap` read it (the Lua functions at the end).
+tables, the character table (which tiles are which letters) and the maps of the layers. The sprite, tile and map editor writes it; `loadgfx` and `loadmap` read it (the Lua functions at the end).
 A file can hold any part of that, or all of it: a sheet of tiles, one level's map, or a whole level with its graphics.
 
 The code is `../src/tgf.c` (`tgf.h`): checking, reading and writing through I/O functions the caller gives, with no Lua and no file
@@ -77,7 +77,10 @@ working tiles, which files do not hold, left out); a map for each layer that has
 | `loadmap(file [, layer])` | the maps of the file, each into its layer, made at its size (as `newmap`); with a layer, the file's one map goes into that layer |
 | `savegfx(file)` | the palette, tiles, sprites, flags, tables and character table now |
 | `savemap(file [, layer])` | the maps of all the layers that have one, or of the one layer |
+| `readmap(file)` | the file's maps as tables, the layers left alone: `m[layer] = {w = , h = , wrap = , entries}`, an entry as in `MAP ` (the tile, plus 1024 and 2048 for the flips); and the file's tile size |
+| `writemap(file, maps)` | maps of that form into a file, as `savemap` writes them, everything checked first |
 
-`savegfx` and `savemap` write separate files; a file with graphics and maps together (which the C functions can write) is read by both
+`readmap` and `writemap` are for an editor (the sprite, tile and map editor `../lua/draw.lua` keeps a level's maps as data this way, since its
+screen uses the layers), or a game that reads a level's layout. `savegfx` and `savemap` write separate files; a file with graphics and maps together (which the C functions can write) is read by both
 loaders, each taking its own chunks. Saving goes into a new file that then takes the old one's place, so a failure leaves the old file as
 it was. A file in a zip archive (a cartridge) loads like any other.

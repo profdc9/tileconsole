@@ -2,7 +2,8 @@
 /*
  * The Lua environment: a command prompt on the text screen, with programs as text files on tilefs. The commands (LOAD, SAVE, LIST,
  * RUN, EDIT, FILES ...) are words typed at the prompt; anything else is Lua, run at once in the same Lua state, so what one line sets
- * the next can use. A program (the text in memory) runs in a fresh state; what it leaves can be looked at from the prompt afterwards.
+ * the next can use. A program is a file: LOAD only remembers which, and RUN compiles it from the file (its text is not kept in memory, so its size
+ * is limited only by Lua's memory), in a fresh state; what it leaves can be looked at from the prompt afterwards.
  * The machine gives keys, a clock and a way to show the screen through the hooks; the game functions (tl_game.h) need the tile screen hooks too.
  */
 #ifndef TL_ENV_H
@@ -15,7 +16,6 @@
 #include "tg_console.h"
 #include "tilegfx.h"
 
-#define TL_PROGRAM_MAX 0x10000   /* the largest program, in bytes of text */
 #define TL_LINE_MAX 200          /* the longest line typed at the prompt (and no more than fits on the screen line) */
 #define TL_CHUNK_MAX 4000        /* the most a statement typed over several lines can hold */
 #define TL_HISTORY 8
@@ -64,9 +64,9 @@ typedef struct tl_env {
     tg_console_t con;
     tl_hooks_t hooks;
     struct lua_State *L;                 /* the state lines run in (NULL if it could not be made) */
-    char program[TL_PROGRAM_MAX + 1];    /* the program text, ended with a zero byte */
-    size_t length;
-    char name[TL_NAME_MAX + 1];          /* the file it was loaded from or saved to, "" if none */
+    char path[TL_NAME_MAX + 1];          /* the program: its file, as an absolute path (so that CD does not lose it); "" if there is none */
+    char name[TL_NAME_MAX + 1];          /* that file as it was named (for messages and Lua's errors), "" if none */
+    char piece[512];                     /* a piece of a file being read (RUN, LIST, SAVE: in the environment, as the board's stack is small) */
     char line[TL_LINE_MAX + 1];          /* the line being typed, and the one that was run (in the environment: the board's stack is small) */
     char command[TL_LINE_MAX + 1];
     char chunk[TL_CHUNK_MAX + 1];        /* a statement typed over several lines, so far */
@@ -89,7 +89,8 @@ typedef struct tl_env {
  * mounted are forgotten (their memory given back): the file system must have been reset since (fs_reset), or this be the first. */
 void tl_env_init(tl_env_t *e, tg_text_t *screen, const tl_hooks_t *hooks);
 
-/* Loads a program file into memory (0, or a negative tilefs error, or -100 if it is too big); the environment does not need to be running. */
+/* Makes the file the program (0, or a negative tilefs error, and the program as it was): it must be there, and not a folder; "game" finds game.lua.
+ * The environment does not need to be running. */
 int tl_env_load(tl_env_t *e, const char *path);
 
 /* The prompt loop: runs until BYE or EDIT (the exit code). */

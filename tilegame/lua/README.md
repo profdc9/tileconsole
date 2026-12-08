@@ -10,7 +10,7 @@ integers and floats), with programs as text files on `tilefs` (the SD card on th
     ] EDIT             start the editor (TDE) on it; back at the prompt with the file reloaded
     ] print(2 + 2)     anything else is Lua and runs at once
     ] 2 + 2            an expression is shown: 4
-    HELP CLS NEW LIST [from [to]] RUN [file] LOAD SAVE [file] FILES [folder] KILL CD EDIT MOUNT UNMOUNT VER BYE  (and STACK HEAP VIDEO USBLOG SCRATCH on the board)
+    HELP CLS NEW LIST [from [to]] RUN [file] LOAD file SAVE file FILES [folder] KILL CD EDIT MOUNT UNMOUNT VER BYE  (and STACK HEAP VIDEO USBLOG SCRATCH on the board)
 
 `tl_env.[ch]` is the environment (keys, screen and clock through hooks, so a test can type at it); `tl_main.c` is the desktop program (`make tglua`, `./tglua [-2] [folder]`,
 whose files are /sd; EDIT runs `./tde_ed` on the file); `make test_lua` is the test (typed keys, screen, files; run with AddressSanitizer and UBSan). On the board the
@@ -22,6 +22,9 @@ environment is part of the development kit (`../demo/devkit.c`), with TDE in the
   commands.
 - **Lines typed at the prompt share one Lua state**: `x = 5` on one line and `x * x` on the next gives 25. An expression on its own (or after `=`) has its values printed.
 - A statement that is not finished on the line (a `for` without its `end`, a function, a long string) goes on at the next line, with the prompt `>>`; Ctrl+C there gives it up.
+- **A program is its file.** `LOAD game` only says which file the program is (`game.lua`); RUN compiles it from the file as it is then (so a change
+  made to the file since, by EDIT or anything else, is in it), LIST shows it from the file, and `SAVE name` copies it to another file, which is
+  the program's from then on. Its text is never kept in memory: only what Lua compiles it to, while it runs.
 - **RUN starts a fresh state** and runs the program in it; what the program leaves (its global variables, its graphics) can be looked at from the prompt afterwards, until the
   next RUN or NEW. An error stops the program with its message and where it was (`walk.lua:12: ...`).
 - Ctrl+C stops a running program, also one that is inside a `pcall`, a long computation or a frame loop. `os.exit()` ends a program as its end would.
@@ -141,6 +144,8 @@ colour's character; a pixel of the see-through character's own entry (46 for `.`
 | `loadmap(file [, layer])` | the file's maps, each into its layer, made at its size as `newmap` makes one, and wrapping if it was saved wrapping; with a layer, the file's one map goes into that layer |
 | `savegfx(file)` | the palette, the tiles and sprites up to the last one that is not empty, the flags, the animation tables and the character table |
 | `savemap(file [, layer])` | the maps of the layers that have one (or of the one layer), each with whether it wraps. A map with a working tile in it cannot be saved |
+| `readmap(file)` | the file's maps as tables, with the layers left as they are, and the file's tile size: `m[layer]` (for each map in the file, layers 1 to 4) is `{w = , h = , wrap = , ...}` with its w × h entries from 1, row by row, each the tile plus 1024 if it is flipped across and 2048 if up and down. A file with no map gives an empty table. For an editor, or a game that reads a level's layout without showing it |
+| `writemap(file, maps)` | maps of that form (any of layers 1 to 4) into a file, as `savemap` writes them, of the graphics' tile size. All of it is checked first: the layers' numbers, the sizes (w × h at most a million), every entry (a tile 0 to 255 with its flips) |
 
 A file is checked all through before anything changes, so a broken one (cut short, a length that is wrong, a tile number past 255, tiles of
 another size) is an error that leaves the game as it was. Saving writes a new file that then takes the old one's place, so a full card leaves
@@ -239,13 +244,13 @@ A mistake (an actor that is not there, a number out of range, a map that was not
 
 `examples/layers.lua` uses all four layers.
 
-## The sprite and tile editor
+## The sprite, tile and map editor
 
-`draw.lua` draws the tiles, sprites, palette, tile flags and animation tables of a graphics file (what `loadgfx` reads and `savegfx` writes).
-Copy it to the card, then `LOAD draw` and `RUN`: it asks for the file (a new one is made, with tiles of 8 or 16 pixels). It is a Lua program
-like any other, so it can be changed with EDIT.
+`draw.lua` draws the tiles, sprites, palette, tile flags and animation tables of a graphics file (what `loadgfx` reads and `savegfx` writes),
+and the maps of a level with those tiles (a map file of its own, what `loadmap` reads). Copy it to the card, then `LOAD draw` and `RUN`: it asks
+for the graphics file (a new one is made, with tiles of 8 or 16 pixels). It is a Lua program like any other, so it can be changed with EDIT.
 
-    TIL SPR ANI KEY                 #023      the sheet being drawn (or the keys), and the tile or sprite
+    TIL SPR ANI MAP KEY             #023      the tab (or the keys), and the tile or sprite being drawn
     the drawing,   1:1 2x2   the sheet: click one to draw it
     with a grid    3x3       (tiles of 16: 64 at a time, the wheel turns the pages)
                    FLAG
@@ -273,13 +278,45 @@ sprite at its size and its group of four, which is an actor of two by two sprite
   change it by one, Page Up and Down by 16, Enter ends); `U` what see-through pixels show on the drawing, the sheet and the previews:
   grey checks, dark checks, black, white, yellow, red or blue, so that a tile drawn in greys can be told from its background (Shift+`U`, or
   the right button on it, goes back); `1` to `8` the tile's flags (1 solid, 2 one-way, 3 trigger, 4 to 8 the game's own);
-  Delete clears the tile; F1, F2, F3 (or Tab) the tiles, the sprites, the animation tables; F4 or `?` the keys tab; Ctrl+S saves; Ctrl+O
-  opens another file; Escape leaves, asking first if there is something not saved. Undo goes back 100 steps, palette, flag and animation changes included.
+  Delete clears the tile; F1 to F4 (or Tab) the tiles, the sprites, the animation tables, the map; F5 or `?` the keys tab; Ctrl+S saves (the
+  graphics, and the map if it has changed); Ctrl+O opens another file; Escape leaves, asking first if there is something not saved. Undo goes
+  back 100 steps, palette, flag and animation changes included.
 - **Animation tables** (F3): the frames of table 1 to 32 along the bottom, playing in the preview. `+` adds the sprite being drawn after the
   frame chosen, `-` takes the frame out, `[` `]` its time, `M` the mode, `<` `>` the table; clicking a frame draws its sprite.
-- **The keys tab** (F4, `?` or a click on KEY): what the keys and buttons do, on one page with tiles of 8 pixels and four with tiles of 16
-  (Page Up and Down, the arrows, the wheel or a click turn them). F4, `?`, Escape or a click on KEY goes back to the tab it came from; F1 to
-  F3 go to theirs.
+- **The map** (F4): below.
+- **The keys tab** (F5, `?` or a click on KEY, which is `?` with tiles of 16): what the keys and buttons do, on two pages with tiles of 8 pixels
+  and six with tiles of 16 (Page Up and Down, the arrows, the wheel or a click turn them). F5, `?`, Escape or a click on the tab goes back to
+  the tab it came from; F1 to F4 go to theirs.
+
+With tiles of 16 the tabs fill the line, so the number of the tile or sprite has no `*` after it: it is on red while something is not saved.
+
+**The map** (F4). A level's map is a file of its own, of up to four layers (`loadmap` puts each into its layer): the graphics file's name with
+`.MAP` (`LEVEL.TGF`, `LEVEL.MAP`; Ctrl+O on the map opens another, its name typed on the status line, so several levels can share the
+graphics). If there is no such file the map is new, with a layer of 64 × 32 tiles (32 × 16 of 16 pixels): 512 × 256 pixels.
+
+    TIL SPR ANI MAP KEY             #023      tile A's number
+    the view: 24 x 24 tiles        the sheet: left click tile A, right click tile B
+    (12 x 12 of 16 pixels)
+                                   P F L R    pen, fill, line, rectangle,
+                                   B K X Y    box, pick, flip A across, up and down
+                                   1 2 3 4    the layers (blue: the one drawn; grey: there)
+                                   G O M N    grid, the layer behind, wraps, size
+    A B  L1 64X32  LEVEL.MAP                  tiles A and B; the layer and its size
+    the status line: the cell under the pointer (X, Y and its tile), or what just happened
+
+- **Drawing**: the left button puts down tile A, which is the tile the other tabs draw (`,` `.` or a click in the sheet change it), the right
+  one tile B (0 at first, so that it rubs out; a right click in the sheet, or `[` `]`); the middle one picks up the tile under it as A, with its
+  flips. The tools are the drawing's, on the map's cells: pen, fill (the cells that are the same as the one clicked, joined to it), line,
+  rectangle, box, pick. `X` and `Y` flip tile A as it is put down. A line or box from the keys takes a space at each end.
+- **Moving**: `W` `A` `S` `D` scroll a tile at a time (with Shift, a view at a time), the wheel up and down; Home goes back to the top left.
+- **Layers**: `1` to `4` the layer to draw; a layer that is not there is made (after a `Y`) at the size of the one being drawn. `N` its size,
+  typed as `64X32` (what fits is kept; `0` takes the layer away, if there is another), `M` whether it wraps (repeats for ever in a game),
+  Delete clears it (after a `Y`). The layer behind (the next one down) shows through the see-through pixels of the one being drawn, as in a game;
+  `O` hides it. Where there is nothing behind, `U`'s checks or colour show; outside the layer is dark grey.
+- **Undo** (`Z`, Shift+`Z`): the map has its own, of 30 steps (a cell's tile, a size, a layer made or taken away), apart from the graphics'.
+
+A layer the editor makes holds at most 65536 tiles (256 × 256, or any shape: it keeps them in a Lua table, 8 bytes a tile); the files take
+maps of up to a million.
 
 Its text needs letters in the file's tiles. A file without them gets them in tiles that are empty (transparent, with no flags), from 255 down
 (about 50), saved with the file: most games want them anyway (`text()`). A file with no room for them keeps its tiles as they are, and the
@@ -475,5 +512,6 @@ prompt shows how many times that has happened and saves the details in `VIDEO.LO
 
 ## Limits
 
-A program is at most `TL_PROGRAM_MAX` (64 KB) of text (a program can `require` more from other files). The prompt line is as long as the screen line allows, and a statement typed
+A program can be as long as Lua's memory allows for what it compiles to (its text is read from the file a piece at a time, 512 bytes, and not kept:
+the sprite, tile and map editor's 67 KB of text compiles to about 140 KB of Lua memory on a 64-bit PC, less on the board's 32 bits). The prompt line is as long as the screen line allows, and a statement typed
 over several lines at most `TL_CHUNK_MAX` (4000) characters. There is one environment at a time (Lua's hook carries no pointer of its own).

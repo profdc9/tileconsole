@@ -437,45 +437,71 @@ int tl_env_load(tl_env_t *e, const char *path)
         return r;
     if (st.is_dir)
         return FS_EISDIR;
-    if (st.size > TL_PROGRAM_MAX)   /* too big: what is in memory stays as it is */
-        return -100;
-    const int fd = fs_open(full, FS_RDONLY);
-    if (fd < 0)
-        return fd;
-    size_t n = 0;
-    while ((r = fs_read(fd, e->program + n, TL_PROGRAM_MAX + 1 - n)) > 0)
-        n += (size_t)r;
-    fs_close(fd);
-    if (r < 0 || n > TL_PROGRAM_MAX) {   /* a failure part way (or a file that grew): the program was overwritten, so there is none now */
-        e->length = 0;
-        e->program[0] = 0;
-        e->name[0] = 0;
-        return r < 0 ? r : -100;
-    }
-    e->program[n] = 0;
-    e->length = n;
+    char abs[FS_PATH_MAX + 1];
+    r = fs_normalise(full, abs, sizeof abs);
+    if (r < 0)
+        return r;
+    snprintf(e->path, sizeof e->path, "%.*s", TL_NAME_MAX, abs);
     snprintf(e->name, sizeof e->name, "%.*s", TL_NAME_MAX, full);
     e->cart[0] = 0;   /* (RUN game.zip sets it again after loading main.lua) */
     return 0;
 }
 
-/* Writes the program to a temporary file and then in place of the old one, so that a failure leaves the old file as it was. */
+static void forget_program(tl_env_t *e)
+{
+    e->path[0] = 0;
+    e->name[0] = 0;
+    e->cart[0] = 0;
+}
+
+/* Lua's compiler reads the program from its file a piece at a time. */
+typedef struct {
+    tl_env_t *e;
+    int fd, err;
+} piece_reader_t;
+
+static const char *read_piece(lua_State *L, void *ud, size_t *size)
+{
+    (void)L;
+    piece_reader_t *r = ud;
+    const int n = fs_read(r->fd, r->e->piece, sizeof r->e->piece);
+    if (n < 0)
+        r->err = n;   /* (the end, to Lua: what was read must not run, so RUN looks at err) */
+    *size = n > 0 ? (size_t)n : 0;
+    return n > 0 ? r->e->piece : NULL;
+}
+
+/* Copies the program's file (or, with no program, nothing: an empty file) to a temporary file and then in place of the old one, so that a failure
+ * leaves the old file as it was (and a copy onto itself works). */
 static int save_file(tl_env_t *e, const char *path)
 {
     char tmp[TL_NAME_MAX + 8];
     snprintf(tmp, sizeof tmp, "%s.TMP", path);
-    int fd = fs_open(tmp, FS_WRONLY | FS_CREAT | FS_TRUNC);
-    if (fd < 0)
+    const int in = e->path[0] ? fs_open(e->path, FS_RDONLY) : -1;
+    if (e->path[0] && in < 0)
+        return in;
+    const int fd = fs_open(tmp, FS_WRONLY | FS_CREAT | FS_TRUNC);
+    if (fd < 0) {
+        if (in >= 0)
+            fs_close(in);
         return fd;
-    size_t done = 0;
-    int err = 0;
-    while (done < e->length && !err) {
-        const int w = fs_write(fd, e->program + done, e->length - done);
-        if (w < 0)
-            err = w;
-        else
-            done += (size_t)w;
     }
+    int err = 0, n;
+    while (!err && in >= 0 && (n = fs_read(in, e->piece, sizeof e->piece)) != 0) {
+        if (n < 0) {
+            err = n;
+        } else {
+            for (int done = 0; done < n && !err;) {
+                const int w = fs_write(fd, e->piece + done, (size_t)(n - done));
+                if (w < 0)
+                    err = w;
+                else
+                    done += w;
+            }
+        }
+    }
+    if (in >= 0)
+        fs_close(in);
     const int closed = fs_close(fd);
     if (!err && closed < 0)
         err = closed;
@@ -512,22 +538,38 @@ static void cmd_list(tl_env_t *e, const char *args)
         last = first;
     else if (got <= 0)
         first = 1;
-    if (!e->length) {
+    if (!e->path[0]) {
         say(e, "No program.\n");
         return;
     }
-    int rows = 0, n = 1;
-    for (const char *p = e->program; *p;) {
-        const char *eol = strchr(p, '\n');
-        const size_t len = eol ? (size_t)(eol - p) : strlen(p);
-        if (n >= first && n <= last) {
-            say(e, "%4d  %.*s\n", n, (int)(len > 72 ? 72 : len), p);
-            if (!more(e, &rows))
-                return;
-        }
-        n++;
-        p += len + (eol != NULL);
+    const int fd = fs_open(e->path, FS_RDONLY);
+    if (fd < 0) {
+        problem(e, "Cannot read %s: %s", e->name, fs_strerror(fd));
+        return;
     }
+    char text[72];                    /* the line's first 72 characters, all that is shown of it */
+    size_t len = 0;
+    int rows = 0, n = 1, going = 1, r;
+    while (going && (r = fs_read(fd, e->piece, sizeof e->piece)) > 0) {
+        for (int i = 0; i < r && going; i++) {
+            if (e->piece[i] != '\n') {
+                if (len < sizeof text)
+                    text[len++] = e->piece[i];
+                continue;
+            }
+            if (n >= first && n <= last) {
+                say(e, "%4d  %.*s\n", n, (int)len, text);
+                going = more(e, &rows);
+            }
+            going = going && ++n <= last;
+            len = 0;
+        }
+    }
+    if (going && len && n >= first && n <= last)   /* a last line with no end of line after it */
+        say(e, "%4d  %.*s\n", n, (int)len, text);
+    fs_close(fd);
+    if (r < 0)
+        problem(e, "Cannot read %s: %s", e->name, fs_strerror(r));
 }
 
 static void cmd_files(tl_env_t *e, const char *args)
@@ -554,16 +596,26 @@ static void cmd_files(tl_env_t *e, const char *args)
 
 static void cmd_run(tl_env_t *e)
 {
-    if (!e->length) {
+    if (!e->path[0]) {
         problem(e, "No program: LOAD one, or NEW and EDIT it.");
         return;
     }
     if (!open_state(e))
         return;
     char chunkname[TL_NAME_MAX + 8];
-    snprintf(chunkname, sizeof chunkname, "%s%.*s", e->name[0] ? "@" : "=", TL_NAME_MAX, e->name[0] ? e->name : "program");
-    if (luaL_loadbuffer(e->L, e->program, e->length, chunkname) != LUA_OK) {
-        problem(e, "Error: %s", lua_tostring(e->L, -1));
+    snprintf(chunkname, sizeof chunkname, "@%.*s", TL_NAME_MAX, e->name);
+    piece_reader_t rd = {e, fs_open(e->path, FS_RDONLY), 0};
+    if (rd.fd < 0) {
+        problem(e, "Cannot load %s: %s", e->name, fs_strerror(rd.fd));
+        return;
+    }
+    const int r = lua_load(e->L, read_piece, &rd, chunkname, NULL);
+    fs_close(rd.fd);
+    if (rd.err < 0 || r != LUA_OK) {
+        if (rd.err < 0)
+            problem(e, "Cannot read %s: %s", e->name, fs_strerror(rd.err));
+        else
+            problem(e, "Error: %s", lua_tostring(e->L, -1));
         lua_settop(e->L, 0);
         return;
     }
@@ -574,7 +626,7 @@ static void cmd_run(tl_env_t *e)
 /* RUN: in the archive the program came from, if it did (the current folder is the archive's while it runs, and as it was afterwards) */
 static void cmd_run_here(tl_env_t *e)
 {
-    if (!e->cart[0] || !e->length) {
+    if (!e->cart[0] || !e->path[0]) {
         cmd_run(e);
         return;
     }
@@ -601,9 +653,7 @@ static void cmd_run_file(tl_env_t *e, const char *path)
 {
     if (!is_zip_name(path)) {
         const int r = tl_env_load(e, path);
-        if (r == -100)
-            problem(e, "That file is too big: the most is %d bytes.", TL_PROGRAM_MAX);
-        else if (r < 0)
+        if (r < 0)
             problem(e, "Cannot load %s: %s", path, fs_strerror(r));
         else
             cmd_run(e);
@@ -620,7 +670,7 @@ static void cmd_run_file(tl_env_t *e, const char *path)
         if (r == FS_ENOENT)
             problem(e, "%s has no main.lua: it is mounted at /%s (FILES /%s shows what is in it).", path, TL_ARCHIVE_DEFAULT, TL_ARCHIVE_DEFAULT);
         else
-            problem(e, "Cannot load main.lua from %s: %s", path, r == -100 ? "too big" : fs_strerror(r));
+            problem(e, "Cannot load main.lua from %s: %s", path, fs_strerror(r));
         return;
     }
     snprintf(e->cart, sizeof e->cart, "/%s", TL_ARCHIVE_DEFAULT);
@@ -738,7 +788,7 @@ static void show_help(tl_env_t *e)
     say(e, "  RUN game.zip     mount the zip archive at /ar and run its main.lua there\n");
     say(e, "  MOUNT zip [name] the archive's files under /ar (or /name); MOUNT lists\n");
     say(e, "  UNMOUNT [name]   let go of an archive   Ctrl+C           stop a program\n");
-    say(e, "  LOAD file        load a program         SAVE [file]      save the program\n");
+    say(e, "  LOAD file        the program's file     SAVE file        copy the program\n");
     say(e, "  FILES [folder]   list a folder          KILL file        delete a file\n");
     say(e, "  CD [folder]      change folder          EDIT [file]      edit a program\n");
     say(e, "  STACK            stack used so far      HEAP             memory left\n");
@@ -804,10 +854,7 @@ static int run_line(tl_env_t *e, char *line)
     } else if (!strcmp(word, "CLS")) {
         tg_console_clear(&e->con);
     } else if (!strcmp(word, "NEW")) {
-        e->length = 0;
-        e->program[0] = 0;
-        e->name[0] = 0;
-        e->cart[0] = 0;
+        forget_program(e);
         open_state(e);
     } else if (!strcmp(word, "LIST")) {
         cmd_list(e, args);
@@ -832,27 +879,25 @@ static int run_line(tl_env_t *e, char *line)
             problem(e, "%s is an archive: RUN it (its main.lua), or MOUNT it.", args);
         } else {
             const int r = tl_env_load(e, args);
-            if (r == -100)
-                problem(e, "That file is too big: the most is %d bytes.", TL_PROGRAM_MAX);
-            else if (r < 0)
+            fs_stat_t st;
+            if (r < 0)
                 problem(e, "Cannot load %s: %s", args, fs_strerror(r));
             else
-                say(e, "Loaded %s, %lu bytes.\n", e->name, (unsigned long)e->length);
+                say(e, "Loaded %s, %llu bytes.\n", e->name, fs_stat(e->path, &st) == 0 ? (unsigned long long)st.size : 0ull);
         }
-    } else if (!strcmp(word, "SAVE")) {
-        const char *target = *args ? args : e->name;
-        if (!*target) {
-            problem(e, "Usage: SAVE file");
+    } else if (!strcmp(word, "SAVE")) {   /* the program is its file: SAVE name copies it there, and that is the program's file from then on */
+        if (!*args) {
+            if (e->path[0])
+                say(e, "The program is %s itself: nothing to save (SAVE name copies it).\n", e->name);
+            else
+                problem(e, "Usage: SAVE file");
         } else {
-            const int r = save_file(e, target);
-            if (r < 0) {
-                problem(e, "Cannot save %s: %s", target, fs_strerror(r));
+            int r = save_file(e, args);
+            if (r < 0 || (r = tl_env_load(e, args)) < 0) {
+                problem(e, "Cannot save %s: %s", args, fs_strerror(r));
             } else {
-                if (*args) {
-                    snprintf(e->name, sizeof e->name, "%s", args);
-                    e->cart[0] = 0;
-                }
-                say(e, "Saved %s, %lu bytes.\n", target, (unsigned long)e->length);
+                fs_stat_t st;
+                say(e, "Saved %s, %llu bytes.\n", args, fs_stat(e->path, &st) == 0 ? (unsigned long long)st.size : 0ull);
             }
         }
     } else if (!strcmp(word, "SCRATCH")) {

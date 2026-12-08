@@ -144,7 +144,7 @@ static void type(const char *spec)
     static const struct { const char *name; int key; } names[] = {
         {"UP", PLAT_KEY_UP}, {"DOWN", PLAT_KEY_DOWN}, {"LEFT", PLAT_KEY_LEFT}, {"RIGHT", PLAT_KEY_RIGHT}, {"HOME", PLAT_KEY_HOME}, {"END", PLAT_KEY_END},
         {"ESC", 27}, {"BS", 8}, {"DEL", 127}, {"PGUP", PLAT_KEY_PAGEUP}, {"PGDN", PLAT_KEY_PAGEDOWN}, {"INS", PLAT_KEY_INSERT}, {"F1", PLAT_KEY_F(1)},
-        {"F12", PLAT_KEY_F(12)}, {"F2", PLAT_KEY_F(2)}, {"F3", PLAT_KEY_F(3)}, {"F4", PLAT_KEY_F(4)}, {"TAB", 9}, {"CR", 13}, {"NUL", 0}, {"FS", 28}, {"X128", 128}, {"X200", 0x200},
+        {"F12", PLAT_KEY_F(12)}, {"F2", PLAT_KEY_F(2)}, {"F3", PLAT_KEY_F(3)}, {"F4", PLAT_KEY_F(4)}, {"F5", PLAT_KEY_F(5)}, {"DOT", 0x12E}, {"TAB", 9}, {"CR", 13}, {"NUL", 0}, {"FS", 28}, {"X128", 128}, {"X200", 0x200},
     };
     while (*spec) {
         int key = -1;
@@ -504,16 +504,21 @@ static void test_files(void)
     type("LOAD nothing\nLOAD\nLOAD hello\n");
     CHECK(go() == -1);
     CHECK(shows("Cannot load nothing: no such file or directory") && shows("Usage: LOAD file") && shows("Loaded hello.lua, "));
-    CHECK(strcmp(env.name, "hello.lua") == 0 && env.length == strlen(hello_lua) && strcmp(env.program, hello_lua) == 0);
-    /* SAVE with no name saves in place; with a name saves there, and that is the program's file from then on */
-    CHECK(put_file("/sd/hello.lua", "changed on disk\n") > 0);
-    type("SAVE\n");
-    CHECK(go() == -1 && shows("Saved hello.lua, "));
-    CHECK(file_is("/sd/hello.lua", hello_lua) && fs_stat("/sd/hello.lua.TMP", &(fs_stat_t){0}) == FS_ENOENT);
+    char loaded[60];
+    snprintf(loaded, sizeof loaded, "Loaded hello.lua, %u bytes.", (unsigned)strlen(hello_lua));
+    CHECK(shows(loaded) && strcmp(env.name, "hello.lua") == 0 && strcmp(env.path, "/sd/hello.lua") == 0);
+    /* the program is its file: RUN compiles what is in it now; SAVE with no name has nothing to do */
+    CHECK(put_file("/sd/hello.lua", "print(\"changed on disk\")\n") > 0);
+    type("SAVE\nRUN\n");
+    CHECK(go() == -1 && shows("The program is hello.lua itself: nothing to save") && shows("changed on disk"));
+    CHECK(fs_stat("/sd/hello.lua.TMP", &(fs_stat_t){0}) == FS_ENOENT);
+    CHECK(put_file("/sd/hello.lua", hello_lua) > 0);
+    /* SAVE with a name copies it there, and that is the program's file from then on */
     type("SAVE copy.lua\n");
-    CHECK(go() == -1 && file_is("/sd/copy.lua", hello_lua) && strcmp(env.name, "copy.lua") == 0);
+    CHECK(go() == -1 && file_is("/sd/copy.lua", hello_lua) && strcmp(env.name, "copy.lua") == 0 && strcmp(env.path, "/sd/copy.lua") == 0);
+    CHECK(fs_stat("/sd/copy.lua.TMP", &(fs_stat_t){0}) == FS_ENOENT);
     type("NEW\nSAVE\n");
-    CHECK(go() == -1 && shows("Usage: SAVE file") && env.length == 0 && env.name[0] == 0);
+    CHECK(go() == -1 && shows("Usage: SAVE file") && env.path[0] == 0 && env.name[0] == 0);
     type("SAVE empty.lua\n");                        /* an empty program saves as an empty file */
     CHECK(go() == -1 && file_is("/sd/empty.lua", ""));
     /* FILES, with sizes and folders */
@@ -537,20 +542,16 @@ static void test_files(void)
     CHECK(go() == -1 && shows("Delete copy.lua? (Y/N)") && file_is("/sd/copy.lua", hello_lua));
     type("CLS\nKILL copy.lua\ny\nKILL copy.lua\ny\nKILL\n");
     CHECK(go() == -1 && fs_stat("/sd/copy.lua", &(fs_stat_t){0}) == FS_ENOENT && shows("Cannot delete copy.lua:") && shows("Usage: KILL file"));
-    /* a program that is too big is refused, and the program in memory stays */
-    static char big[TL_PROGRAM_MAX + 100];
-    memset(big, ' ', sizeof big - 1);
-    big[sizeof big - 1] = 0;
+    /* no limit but Lua's memory: 200 KB of comments and a print (the text is read a piece at a time, never all of it at once) */
+    static char big[200 * 1024 + 40];
+    memset(big, '-', sizeof big);
     for (size_t i = 70; i < sizeof big; i += 71)
         big[i] = '\n';
+    snprintf(big + 200 * 1024, 40, "\nprint(\"a big program\")\n");
     int fd = fs_open("/sd/big.lua", FS_WRONLY | FS_CREAT);
     CHECK(fd >= 0 && fs_write(fd, big, strlen(big)) == (int)strlen(big) && fs_close(fd) == 0);
-    type("CLS\nLOAD hello\nLOAD big\n");
-    CHECK(go() == -1 && shows("That file is too big: the most is 65536 bytes.") && strcmp(env.name, "hello.lua") == 0 && strcmp(env.program, hello_lua) == 0);
-    /* exactly the most is accepted */
-    fd = fs_open("/sd/max.lua", FS_WRONLY | FS_CREAT);
-    CHECK(fd >= 0 && fs_write(fd, big, TL_PROGRAM_MAX) == TL_PROGRAM_MAX && fs_close(fd) == 0);
-    CHECK(tl_env_load(&env, "/sd/max.lua") == 0 && env.length == TL_PROGRAM_MAX);
+    type("CLS\nLOAD big\nRUN\n");
+    CHECK(go() == -1 && shows("a big program") && shows("Loaded big.lua, 204824 bytes."));
 }
 
 static void test_editing_keys(void)
@@ -714,19 +715,16 @@ static void test_gaps(void)
     fresh();
     type("1\n2\n{DOWN}{UP}\n");                                          /* Down with nothing newer does not go below the empty line */
     CHECK(go() == -1 && strcmp(row(7), "] 2") == 0);
-    /* LOAD: the size limit is exact and a refused file leaves the program alone */
+    /* LOAD of what is not a program leaves the program alone; the program's file gone: RUN and LIST say so */
     fresh();
-    CHECK(put_file("/sd/keep.lua", "print(\"kept\")\n") > 0);
-    static char big[TL_PROGRAM_MAX + 2];
-    memset(big, ' ', sizeof big);
-    big[TL_PROGRAM_MAX + 1] = 0;
-    CHECK(put_file("/sd/over.lua", big) > 0);
-    big[TL_PROGRAM_MAX] = 0;
-    CHECK(put_file("/sd/exact.lua", big) > 0);
-    CHECK(tl_env_load(&env, "keep") == 0 && env.length == 14);
-    CHECK(tl_env_load(&env, "over") != 0 && env.length == 14 && strcmp(env.name, "keep.lua") == 0);
-    CHECK(strncmp(env.program, "print(\"kept\")", 13) == 0);
-    CHECK(tl_env_load(&env, "exact") == 0 && env.length == TL_PROGRAM_MAX);
+    CHECK(put_file("/sd/keep.lua", "print(\"kept\")\n") > 0 && fs_mkdir("/sd/folder") == 0 && fs_mkdir("/sd/dir.lua") == 0);
+    CHECK(tl_env_load(&env, "keep") == 0 && tl_env_load(&env, "nothere") == FS_ENOENT && tl_env_load(&env, "dir.lua") == FS_EISDIR);
+    CHECK(strcmp(env.name, "keep.lua") == 0 && strcmp(env.path, "/sd/keep.lua") == 0);
+    type("CD folder\nRUN\nCD ..\n");                  /* (the program is found from another folder) */
+    CHECK(go() == -1 && shows("kept"));
+    CHECK(fs_unlink("/sd/keep.lua") == 0);
+    type("RUN\nLIST\n");
+    CHECK(go() == -1 && shows("Cannot load keep.lua: no such file") && shows("Cannot read keep.lua: no such file"));
     /* a failed SAVE leaves no temporary file */
     fresh();
     CHECK(put_file("/sd/x.lua", "print(1)\n") > 0 && fs_mkdir("/sd/dir.lua") == 0);
@@ -764,6 +762,16 @@ static void test_gaps(void)
     CHECK(put_file("/sd/long.lua", prog) > 0);
     type("LOAD long\nCLS\nLIST 5 7\nLIST 9\n");                       /* a range, and a single line */
     CHECK(go() == -1 && shows("-- L5") && shows("-- L7") && !shows("-- L8") && shows("-- L9") && !shows("-- L10"));
+    /* a line longer than 72 characters shows its first 72; a last line with no end of line shows too */
+    fresh();
+    char wide[160];
+    memset(wide, 'x', 100);
+    snprintf(wide + 100, sizeof wide - 100, "\n-- the last line");
+    CHECK(put_file("/sd/wide.lua", wide) > 0);
+    type("LOAD wide\nCLS\nLIST\n");
+    char seventy_two[80];
+    snprintf(seventy_two, sizeof seventy_two, "   1  %.72s", wide);
+    CHECK(go() == -1 && row_of(seventy_two) >= 0 && strlen(row(row_of(seventy_two))) == 6 + 72 && row_of("   2  -- the last line") >= 0);
     fresh();
     for (int i = 0; i < 30; i++) {
         char name[32];
@@ -2890,8 +2898,8 @@ static void test_archives(void)
     /* nothing can be written there */
     type("CLS\nprint(io.open(\"/ar/new.txt\", \"w\"))\n");
     CHECK(go() == -1 && shows("read-only"));
-    type("CLS\nSAVE\n");
-    CHECK(go() == -1 && shows("Cannot save /ar/main.lua: read-only"));
+    type("CLS\nSAVE /ar/copy.lua\n");
+    CHECK(go() == -1 && shows("Cannot save /ar/copy.lua: read-only") && !strcmp(env.name, "/ar/main.lua"));
     type("CLS\nLOAD game.zip\n");
     CHECK(go() == -1 && shows("game.zip is an archive: RUN it"));
 
@@ -3046,6 +3054,73 @@ static void test_tgf_files(void)
     CHECK(fs_stat("/sd/gfxfiles.tgf", &st) == 0 && fs_stat("/sd/gfxfiles.map", &st) == 0);
 }
 
+/* readmap and writemap: a map file's layers as tables and back, the display's layers left as they are */
+static void test_readmap_writemap(void)
+{
+    static uint8_t a[4000], b[4000];
+    fresh();
+    CHECK(put_file("/sd/rw.lua",
+                   "gfx(8)\nnewmap(5, 3)\ntile(0, 0, 9)\ntile(4, 2, 200, 1)\ntile(2, 1, 17, 3)\n"
+                   "layer(3)\nnewmap(2, 2)\nwrap(true)\ntile(1, 0, 6, 2)\nlayer(1)\nsavemap(\"s.map\")\n"
+                   "local m = readmap(\"s.map\")\n"
+                   "print(\"one\", m[1].w, m[1].h, m[1].wrap, #m[1], m[1][1], m[1][15], m[1][8], m[1][2])\nprint(\"gone\", m[2], m[4])\n"
+                   "print(\"three\", m[3].w, m[3].h, m[3].wrap, #m[3], m[3][2], m[3][1])\n"
+                   "writemap(\"w.map\", m)\n"
+                   "local h = {}\nfor i = 1, 12 do h[i] = i - 1 end\nh[12] = 255 + 1024 + 2048\nh.w, h.h = 4, 3\n"
+                   "writemap(\"h.map\", {[2] = h})\nlayer(2)\nloadmap(\"h.map\")\n"
+                   "print(\"loaded\", gettile(1, 0), gettile(3, 2), gettile(0, 0))\nlayer(1)\n"
+                   "print(\"layers\", gettile(0, 0), gettile(4, 2))\n"
+                   "local back = readmap(\"h.map\")\nprint(\"back\", back[2].w, back[2].h, back[2].wrap, back[2][12], back[2][2], back[1])\n"
+                   "savegfx(\"g.tgf\")\nprint(\"none\", next((readmap(\"g.tgf\"))))\nprint(\"size\", select(2, readmap(\"s.map\")))\n"
+                   "print(\"done\")\n") > 0);
+    type("LOAD rw\nRUN\n");
+    CHECK(go() == -1 && printed("done") && !shows("Error"));
+    CHECK(printed("one     5       3       false   15      9       1224    3089    0") && printed("gone    nil     nil"));   /* (200 + 1024; 17 + 3072) */
+    CHECK(printed("three   2       2       true    4       2054    0"));
+    CHECK(printed("loaded  1       255     0") && printed("layers  9       200") && printed("back    4       3       false   3327    1       nil"));
+    CHECK(printed("none    nil") && printed("size    8"));
+    const long na = file_bytes("/sd/s.map", a, sizeof a), nb = file_bytes("/sd/w.map", b, sizeof b);
+    CHECK(na > 0 && na == nb && !memcmp(a, b, (size_t)na));   /* written from what readmap gave: the same bytes */
+
+    /* what goes wrong: an error, and no file */
+    CHECK(put_file("/sd/bad1.lua",
+                   "gfx(8)\nlocal function m(t) t.w, t.h = t.w or 2, t.h or 1 return t end\n"
+                   "print(pcall(writemap, \"x.map\", {[1] = m({0, 256})}))\n"
+                   "print(pcall(writemap, \"x.map\", {[1] = m({0, -1})}))\n"
+                   "print(pcall(writemap, \"x.map\", {[1] = m({0, 4096})}))\n"
+                   "print(pcall(writemap, \"x.map\", {[1] = m({0, 1.5})}))\n"
+                   "print(pcall(writemap, \"x.map\", {[1] = m({0})}))\n"
+                   "print(pcall(writemap, \"x.map\", {[1] = m({0, 0}), [2] = m({0, 300})}))\n") > 0);
+    type("CLS\nLOAD bad1\nRUN\n");
+    CHECK(go() == -1 && shows("Ready."));
+    CHECK(shows("writemap: map 1 at 1, 0 (entry 2): not a tile 0 to 255 with its flips") && shows("writemap: map 2 at 1, 0 (entry 2)"));
+    int wrong = 0;
+    for (int i = 0; i < 25; i++)
+        wrong += strstr(row(i), "not a tile 0 to 255") != NULL;
+    CHECK(wrong == 6);   /* 256, -1, 4096, 1.5, nil, and map 2's 300 */
+    CHECK(put_file("/sd/bad2.lua",
+                   "gfx(8)\nlocal function m(t) t.w, t.h = t.w or 2, t.h or 1 return t end\n"
+                   "print(pcall(writemap, \"x.map\", {}))\n"
+                   "print(pcall(writemap, \"x.map\", {[5] = m({0, 0})}))\n"
+                   "print(pcall(writemap, \"x.map\", {x = m({0, 0})}))\n"
+                   "print(pcall(writemap, \"x.map\", {[1] = 7}))\n"
+                   "print(pcall(writemap, \"x.map\", {[1] = m({0, 0, w = 0})}))\n"
+                   "print(pcall(writemap, \"x.map\", {[1] = m({w = 2048, h = 1024})}))\n"
+                   "print(pcall(readmap, \"nothere.map\"))\nprint(pcall(readmap, \"bad1.lua\"))\n") > 0);
+    type("CLS\nLOAD bad2\nRUN\n");
+    CHECK(go() == -1 && shows("Ready."));
+    CHECK(shows("writemap: there is no map to write") && shows("writemap: map 1 is a number, not a table"));
+    int numbered = 0, sizes = 0;
+    for (int i = 0; i < 25; i++) {
+        numbered += strstr(row(i), "writemap: the maps are numbered by their layers, 1 to 4") != NULL;
+        sizes += strstr(row(i), "writemap: map 1: w and h are whole numbers from 1, w * h at most 1048576") != NULL;
+    }
+    CHECK(numbered == 2 && sizes == 2);   /* [5] and x; w = 0 and 2048 * 1024 */
+    CHECK(shows("readmap: nothere.map: no such file") && shows("readmap: bad1.lua: not a TGF file"));
+    fs_stat_t st;
+    CHECK(fs_stat("/sd/x.map", &st) == FS_ENOENT && fs_stat("/sd/x.map.TMP", &st) == FS_ENOENT);
+}
+
 /* A program in t.lua, run with these keys typed after RUN (the mouse is as the test set it after fresh, which this calls: set it in `setup`) */
 static void run_with_keys(const char *text, const char *keys, void (*setup)(void))
 {
@@ -3141,7 +3216,7 @@ static void test_keys_and_mouse(void)
 /* examples/paint.lua, which runs until Escape: keys given one a frame (so that each frame's picture shows what the one before did), and a mouse that
  * moves as paint_mouse_at says */
 static int paint_frame, paint_mouse;
-static int feed_keys[64], feed_n, feed_pos;
+static int feed_keys[128], feed_n, feed_pos;
 
 static void paint_mouse_at(int f)
 {
@@ -3197,9 +3272,9 @@ static void paint_run(const char *text, const char *keys, int with_mouse)
     paint_mouse = with_mouse;
     type(keys);
     feed_n = script_len;
-    CHECK(feed_n <= 64);
+    CHECK(feed_n <= 128);
     for (int i = 0; i < feed_n; i++)
-        feed_keys[i] = script[i] == '.' ? 0x1FF : script[i];   /* (a code that types nothing) */
+        feed_keys[i] = script[i] == '.' ? 0x1FF : script[i] == 0x12E ? '.' : script[i];   /* (a code that types nothing; {DOT}: a full stop) */
     feed_pos = 0;
     script_len = 0;
     type("LOAD paint\nRUN\n");
@@ -3242,7 +3317,7 @@ static void test_example_paint(void)
 
 static const char *draw_lua(void)
 {
-    static char text[65536];
+    static char text[131072];
     FILE *f = fopen("lua/draw.lua", "rb");
     CHECK(f != NULL);
     const size_t n = fread(text, 1, sizeof text - 1, f);
@@ -3300,9 +3375,9 @@ static void editor_run(const char *typed, const char *keys, void (*mouse_fn)(int
     script_len = script_pos = 0;
     type(keys);
     feed_n = script_len;
-    CHECK(feed_n <= 64);
+    CHECK(feed_n <= 128);
     for (int i = 0; i < feed_n; i++)
-        feed_keys[i] = script[i] == '.' ? 0x1FF : script[i];
+        feed_keys[i] = script[i] == '.' ? 0x1FF : script[i] == 0x12E ? '.' : script[i];   /* ({DOT}: a full stop typed) */
     feed_pos = 0;
     script_len = 0;
     type("CLS\nLOAD draw\nRUN\n");
@@ -3534,14 +3609,16 @@ static void test_editor_two_buttons(void)
     CHECK(printed("two 70 0 0"));
 }
 
-static uint8_t keys_seen[TG_HEIGHT][TG_WIDTH];   /* the screen at a frame of the run (the keys tab) */
-static int keys_seen_at;
+static uint8_t keys_seen[TG_HEIGHT][TG_WIDTH], keys_seen2[TG_HEIGHT][TG_WIDTH];   /* the screen at a frame of the run, and at another */
+static int keys_seen_at, keys_seen_at2;
 static void script_keys_tab(int f)
 {
     if (f == 1)
         mouse_to(160, 120, 0, 0);
     if (f == keys_seen_at)
         memcpy(keys_seen, image, sizeof image);
+    if (f == keys_seen_at2)
+        memcpy(keys_seen2, image, sizeof image);
 }
 
 /* tiles of 16: a click on the page (the next one) at frame 9, the wheel turned away (the one before) at 12 */
@@ -3575,37 +3652,43 @@ static int blue_in(const uint8_t (*im)[TG_WIDTH], int x0, int y0, int w, int h)
     return n;
 }
 
-/* The keys tab (F4 or ?): the keys a page, the headings on blue; Escape or F1 to F3 go back; every line fits and has its letters */
+/* The keys tab (F5 or ?): the keys a page, the headings on blue; Escape or F1 to F4 go back; every line fits and has its letters */
 static void test_editor_keys_tab(void)
 {
-    /* tiles of 8: one page, two columns (headings at rows 0, 5, 9, 13, 21 and 0, 3, 8, 13, 18, 22); Page Down stays on it; Escape goes back */
+    /* tiles of 8: two pages of two columns (headings at rows 0, 5, 9, 13, 21 and 0, 3, 8, 13, 18; then 0, 8, 14: the map's and the file's);
+     * Page Down turns to the second; Escape goes back */
     fresh();
-    keys_seen_at = 10;
-    editor_run("KT.TGF\n8\n", "..{F4}...{PGDN}........{ESC}...{ESC}.n", script_keys_tab);
-    CHECK(image[19][3] == 250 && blue_in(image, 96, 0, 24, 8) == 0 && blue_in(image, 0, 0, 24, 8) > 20);    /* at the end: the tiles again */
+    keys_seen_at = 6;
+    keys_seen_at2 = 12;
+    editor_run("KT.TGF\n8\n", "..{F5}.....{PGDN}.....{ESC}...{ESC}.n", script_keys_tab);
+    keys_seen_at2 = 0;
+    CHECK(image[19][3] == 250 && blue_in(image, 128, 0, 24, 8) == 0 && blue_in(image, 0, 0, 24, 8) > 20);   /* at the end: the tiles again */
     memcpy(image, keys_seen, sizeof image);
     shot("editor_keys8");
-    CHECK(blue_in(keys_seen, 96, 0, 24, 8) > 20 && blue_in(keys_seen, 0, 0, 24, 8) == 0);                   /* KEY is the tab, not TIL */
+    CHECK(blue_in(keys_seen, 128, 0, 24, 8) > 20 && blue_in(keys_seen, 0, 0, 24, 8) == 0);                  /* KEY is the tab, not TIL */
     CHECK(keys_seen[16 + 1][150] == 255 && keys_seen[16 + 5 * 8 + 1][150] == 255 && keys_seen[16 + 21 * 8 + 1][150] == 255);
-    CHECK(keys_seen[16 + 22 * 8 + 1][310] == 255 && keys_seen[16 + 1 * 8 + 1][150] == 248 && keys_seen[16 + 25 * 8 + 1][310] == 248);
+    CHECK(keys_seen[16 + 18 * 8 + 1][310] == 255 && keys_seen[16 + 22 * 8 + 1][310] == 248 && keys_seen[16 + 1 * 8 + 1][150] == 248);
+    CHECK(keys_seen[16 + 25 * 8 + 1][310] == 248);
     CHECK(keys_seen[115][120] == 248);                                                    /* no drawing (past the end of "B BOX   K PICK") */
+    CHECK(keys_seen2[16 + 1][150] == 255 && keys_seen2[16 + 8 * 8 + 1][150] == 255 && keys_seen2[16 + 14 * 8 + 1][150] == 255);
+    CHECK(keys_seen2[16 + 5 * 8 + 1][150] == 248 && keys_seen2[16 + 1][310] == 248);   /* (the second column empty) */
 
     /* tiles of 16: four pages, ? to come; Page Down, a click, the wheel away, Page Down: the second, third, second, third (headings at rows 0,
      * 3 and 8, not 5 as on the first and fourth); F2: the sprites */
     fresh();
     keys_seen_at = 18;
     editor_run("KT16.TGF\n16\n", "..?..{PGDN}........{PGDN}.........{F2}...{ESC}.n", script_keys_tab16);
-    CHECK(image[19][3] == 250 && blue_in(image, 64, 0, 48, 16) > 40 && blue_in(image, 192, 0, 48, 16) == 0);  /* the sprites */
+    CHECK(image[19][3] == 250 && blue_in(image, 64, 0, 48, 16) > 40 && blue_in(image, 256, 0, 16, 16) == 0);  /* the sprites */
     memcpy(image, keys_seen, sizeof image);
     shot("editor_keys16");
-    CHECK(blue_in(keys_seen, 192, 0, 48, 16) > 40);
+    CHECK(blue_in(keys_seen, 256, 0, 16, 16) > 40 && blue_in(keys_seen, 192, 0, 48, 16) == 0);   /* the keys tab is "?" */
     CHECK(keys_seen[16 + 1][300] == 255 && keys_seen[16 + 3 * 16 + 1][300] == 255 && keys_seen[16 + 8 * 16 + 1][300] == 255);
     CHECK(keys_seen[16 + 5 * 16 + 1][300] == 248 && keys_seen[16 + 12 * 16 + 1][300] == 248);
 
     /* from the sprites: the preview (sprite 0 at 144, 16) is hidden on the keys page, and back when Escape goes back to them */
     fresh();
     keys_seen_at = 10;
-    editor_run("KS.TGF\n8\n", ".{F2}.....{F4}.....{ESC}...{ESC}.n", script_keys_spr);
+    editor_run("KS.TGF\n8\n", ".{F2}.....{F5}.....{ESC}...{ESC}.n", script_keys_spr);
     CHECK(image[16][128] == 70 && keys_seen[16][128] == 255 && image[16][144] == 70 && keys_seen[16][144] == 255);   /* (and the group) */
 
     /* the lines: 19 characters at most, and only those the editor puts in tiles */
@@ -3619,7 +3702,7 @@ static void test_editor_keys_tab(void)
               "  for c in s:gmatch(\".\") do if not chars:find(c, 1, true) then bad = bad + 1 end end\n"
               "end\n"
               "print(\"keys lines \" .. #keys .. \" bad \" .. bad)\n");
-    CHECK(printed("keys lines 50 bad 0"));
+    CHECK(printed("keys lines 64 bad 0"));
 }
 
 /* tiles of 8: tile 1 drawn at (0, 0) at frame 3; a click on the group of four (at 144, 16) at its bottom left, tile 2, at 6; tile 2 drawn at (7, 7) at 9 */
@@ -3713,6 +3796,174 @@ static void test_editor_group_sprites(void)
     CHECK(printed("gspr 70 70 0"));
 }
 
+/* ---- the map tab (F4) ---- */
+
+#define VIEW8(cx, cy) ((cx) * 8 + 3), (16 + (cy) * 8 + 3)     /* the middle of the map view's cell cx, cy, with tiles of 8 */
+#define VIEW16(cx, cy) ((cx) * 16 + 3), (16 + (cy) * 16 + 3)
+
+/* How many entries of a layer, as readmap gives it, are `e` (printed by the check) */
+#define COUNT_LUA "local function count(L, e) local n = 0 for i = 1, L.w * L.h do if L[i] == e then n = n + 1 end end return n end\n"
+
+/* tile 1 filled with A (70) at 6; on the map, the pen at 2, 3 at 13; a line dragged from 5, 5 to 9, 5 from 18 to 20; after D D S, a click at
+ * the view's 0, 0 at 28 */
+static void script_map8(int f)
+{
+    if (f == 1)
+        mouse_to(160, 120, 0, 0);
+    else if (f == 6)
+        mouse_to(PIXEL_AT(8, 3, 3), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 13)
+        mouse_to(VIEW8(2, 3), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 18)
+        mouse_to(VIEW8(5, 5), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 19)
+        mouse_to(VIEW8(9, 5), PLAT_MOUSE_LEFT, 0);
+    else if (f == 28)
+        mouse_to(VIEW8(0, 0), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);   /* the view scrolled: the map's 2, 1 (a line of one cell) */
+    else if (f == 7 || f == 14 || f == 20 || f == 29)
+        mouse_to(mouse_x, mouse_y, 0, 0);
+    script_keys_tab(f);
+}
+
+/* The map: tile A put down with the pen and a line, shown in the view (a line while it is dragged too), saved in its own file beside the graphics */
+static void test_editor_map8(void)
+{
+    fresh();
+    keys_seen_at = 20;    /* the line being dragged */
+    keys_seen_at2 = 27;   /* put down, and the view scrolled by D D S: 2 across, 1 down */
+    editor_run("M1.TGF\n8\n", "..f....{F4}.p....l......dds......^S..{ESC}", script_map8);
+    keys_seen_at2 = 0;
+    CHECK(shows("Left the editor.") && !shows("without saving"));
+    memcpy(image, keys_seen, sizeof image);
+    shot("editor_map8_drag");
+    memcpy(image, keys_seen2, sizeof image);
+    shot("editor_map8");
+    CHECK(keys_seen[16 + 5 * 8 + 1][9 * 8 + 1] == 70 && keys_seen[16 + 5 * 8 + 1][10 * 8 + 1] != 70);   /* the line, dragged to 9, 5 (beside the pointer) */
+    CHECK(keys_seen[16 + 5 * 8 + 1][6 * 8 + 1] == 70 && keys_seen[16 + 6 * 8 + 1][6 * 8 + 1] != 70);
+    CHECK(keys_seen2[16 + 2 * 8 + 1][0 * 8 + 1] == 70 && keys_seen2[16 + 4 * 8 + 1][5 * 8 + 1] == 70);   /* 2, 3 and 7, 5 of the map */
+    CHECK(keys_seen2[16 + 4 * 8 + 1][7 * 8 + 1] == 70 && keys_seen2[16 + 4 * 8 + 1][8 * 8 + 1] != 70);   /* the line's end, 9, 5 */
+    CHECK(keys_seen2[16 + 2][2] == 250 || keys_seen2[16 + 2][2] == 251);                                /* an empty cell: the checks */
+    CHECK(keys_seen2[16 + 4][200 + 4] == 70);                                                          /* tile 1 in the sheet */
+    CHECK(blue_in(keys_seen2, 96, 0, 24, 8) > 20 && blue_in(keys_seen2, 0, 0, 24, 8) == 0);           /* MAP is the tab */
+    run_check("gfx(8) loadgfx(\"M1.TGF\")\n" COUNT_LUA
+              "local m, size = readmap(\"M1.MAP\")\nlocal L = m[1]\n"
+              "print(\"map8 \" .. L.w .. \" \" .. L.h .. \" \" .. tostring(L.wrap) .. \" \" .. size .. \" \" .. L[3 * 64 + 2 + 1] .. \" \" .. L[5 * 64 + 5 + 1] .. \" \" .. L[5 * 64 + 9 + 1] .. \" \" .. L[64 + 2 + 1] .. \" \" .. count(L, 0) .. \" \" .. tostring(m[2]))\n"
+              "print(\"tile1 \" .. tilepix(1, 0, 0) .. \" \" .. tilepix(1, 7, 7))\n");
+    CHECK(printed("map8 64 32 false 8 1 1 1 1 2041 nil") && printed("tile1 70 70"));   /* 64 * 32 - 7 */
+}
+
+/* tile 1 filled at 6; the pen (A flipped across) at 1, 1 at 14; on the new layer 2, at 3, 3 at 22 (flipped) and 4, 3 at 27 (not, and undone);
+ * on layer 1 again, a fill with the right button (tile B, 1) at 5, 10 at 46; tile A picked up at 1, 1 at 51; then layer 3 made, and taken
+ * away (its size typed as 0) */
+static void script_map_layers(int f)
+{
+    if (f == 1)
+        mouse_to(160, 120, 0, 0);
+    else if (f == 6)
+        mouse_to(PIXEL_AT(8, 3, 3), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 14 || f == 51)
+        mouse_to(VIEW8(1, 1), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 22)
+        mouse_to(VIEW8(3, 3), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 27)
+        mouse_to(VIEW8(4, 3), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 46)
+        mouse_to(VIEW8(5, 10), PLAT_MOUSE_RIGHT, PLAT_MOUSE_RIGHT);
+    else if (f == 7 || f == 15 || f == 23 || f == 28 || f == 47 || f == 52)
+        mouse_to(mouse_x, mouse_y, 0, 0);
+    script_keys_tab(f);
+}
+
+/* Layers (2 made with Y, shown over layer 1; 3 made and taken away), flips, undo, a size typed (10x5), wrapping, tile B, the fill and the pick */
+static void test_editor_map_layers(void)
+{
+    fresh();
+    keys_seen_at = 21;   /* on layer 2, before anything is on it */
+    editor_run("M2.TGF\n8\n", "..f....{F4}.xp....2.y.....x....z.n10x5{CR}.m.1.]f....k....3.y.n0{CR}.^S..{ESC}", script_map_layers);
+    CHECK(shows("Left the editor.") && !shows("without saving"));
+    shot("editor_map_layers");
+    CHECK(keys_seen[16 + 1 * 8 + 1][1 * 8 + 1] == 70);                                        /* layer 1's tile behind layer 2 (beside the pointer) */
+    CHECK(keys_seen[16 + 5 * 8 + 2][5 * 8 + 2] == 250 || keys_seen[16 + 5 * 8 + 2][5 * 8 + 2] == 251);
+    CHECK(blue_in(image, 208, 160, 8, 8) > 20 && blue_in(image, 224, 160, 8, 8) > 20);      /* K, and X (the flip picked up) */
+    CHECK(blue_in(image, 192, 176, 8, 8) > 20 && blue_in(image, 208, 176, 8, 8) == 0 && image[176][208] == 249 && image[176][224] == 248);   /* layer 1; 2 there; 3 not */
+    CHECK(image[208 + 4][4] == 70 && image[208 + 4][8 + 4] == 70);                            /* A and B in the line below the view */
+    run_check(COUNT_LUA "local m = readmap(\"M2.MAP\")\nlocal L1, L2 = m[1], m[2]\n"
+              "print(\"one \" .. L1.w .. \" \" .. L1.h .. \" \" .. tostring(L1.wrap) .. \" \" .. L1[64 + 1 + 1] .. \" \" .. L1[1] .. \" \" .. count(L1, 1))\n"
+              "print(\"two \" .. L2.w .. \" \" .. L2.h .. \" \" .. tostring(L2.wrap) .. \" \" .. L2[3 * 10 + 3 + 1] .. \" \" .. L2[3 * 10 + 4 + 1] .. \" \" .. count(L2, 0))\n"
+              "print(\"three \" .. tostring(m[3]))\n");
+    CHECK(printed("one 64 32 false 1025 1 2047") && printed("two 10 5 true 1025 0 49") && printed("three nil"));
+}
+
+/* tiles of 16: tile 1 filled at 6; a click on the MAP tab at 8; the pen at 2, 2 at 13; after Ctrl+O and other.map, the pen at 0, 0 at 32 */
+static void script_map16(int f)
+{
+    if (f == 1)
+        mouse_to(160, 120, 0, 0);
+    else if (f == 6)
+        mouse_to(PIXEL_AT(16, 3, 3), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 8)
+        mouse_to(12 * 16 + 8, 8, PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 13)
+        mouse_to(VIEW16(2, 2), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 32)
+        mouse_to(VIEW16(0, 0), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 7 || f == 9 || f == 14 || f == 33)
+        mouse_to(mouse_x, mouse_y, 0, 0);
+    script_keys_tab(f);
+}
+
+static int red_in(const uint8_t (*im)[TG_WIDTH], int x0, int y0, int w, int h)
+{
+    int n = 0;
+    for (int y = y0; y < y0 + h; y++)
+        for (int x = x0; x < x0 + w; x++)
+            n += im[y][x] == 254;
+    return n;
+}
+
+/* Tiles of 16: the tabs end with "?", the number on red while something is not saved; Ctrl+O opens another map, its name typed */
+static void test_editor_map16(void)
+{
+    fresh();
+    keys_seen_at = 16;   /* painted, not saved */
+    editor_run("M16.TGF\n16\n", "..f......p.....^S..^Oother{DOT}map{CR}.....^S..{ESC}", script_map16);   /* (the tab clicked, not F4) */
+    CHECK(shows("Left the editor.") && !shows("without saving"));
+    shot("editor_map16_end");
+    memcpy(image, keys_seen, sizeof image);
+    shot("editor_map16");
+    CHECK(keys_seen[16 + 2 * 16 + 1][2 * 16 + 1] == 70 && keys_seen[16 + 3 * 16 + 1][3 * 16 + 1] != 70);   /* (beside the pointer) */
+    CHECK(blue_in(keys_seen, 192, 0, 48, 16) > 40 && blue_in(keys_seen, 256, 0, 16, 16) == 0 && red_in(keys_seen, 272, 0, 48, 16) > 100);
+    run_check(COUNT_LUA "local m, size = readmap(\"M16.MAP\")\nlocal o = readmap(\"other.map\")\n"
+              "print(\"m16 \" .. m[1].w .. \" \" .. m[1].h .. \" \" .. size .. \" \" .. m[1][2 * 32 + 2 + 1] .. \" \" .. count(m[1], 0))\n"
+              "print(\"other \" .. o[1][1] .. \" \" .. o[1][2 * 32 + 2 + 1] .. \" \" .. count(o[1], 0))\n");
+    CHECK(printed("m16 32 16 16 1 511") && printed("other 1 0 511"));
+}
+
+static void script_map_leave(int f)
+{
+    if (f == 1)
+        mouse_to(160, 120, 0, 0);
+    else if (f == 11)
+        mouse_to(VIEW8(0, 0), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 12)
+        mouse_to(mouse_x, mouse_y, 0, 0);
+}
+
+/* The graphics saved, then the map changed: Escape asks; Y saves the map, N leaves without (and no map file) */
+static void test_editor_map_leave(void)
+{
+    fresh();
+    editor_run("LV.TGF\n8\n", "..^S..{F4}.p.....{ESC}.n", script_map_leave);
+    CHECK(shows("Left the editor without saving."));
+    fs_stat_t st;
+    CHECK(fs_stat("/sd/LV.MAP", &st) == FS_ENOENT && fs_stat("/sd/LV.TGF", &st) == 0);
+    fresh();
+    editor_run("LV.TGF\n8\n", "..^S..{F4}.p.....{ESC}.y", script_map_leave);
+    CHECK(shows("Left the editor.") && !shows("without saving"));
+    run_check("print(\"lv \" .. readmap(\"LV.MAP\")[1][1])\n");
+    CHECK(printed("lv 1"));
+}
+
 static void script_tile0(int f)
 {
     if (f == 1)
@@ -3745,6 +3996,10 @@ static void test_editor_tile0(void)
 
 static void test_editor(void)
 {
+    test_editor_map8();
+    test_editor_map_layers();
+    test_editor_map16();
+    test_editor_map_leave();
     test_editor_tile0();
     test_editor_group_sprites();
     test_editor_group();
@@ -3825,6 +4080,7 @@ int main(void)
     test_garbage();
     test_archives();
     test_tgf_files();
+    test_readmap_writemap();
     test_keys_and_mouse();
     test_example_paint();
     test_editor();

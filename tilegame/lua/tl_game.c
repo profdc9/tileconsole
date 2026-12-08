@@ -1975,12 +1975,148 @@ static int l_savemap(lua_State *L)
     return 0;
 }
 
+/* readmap(file): the file's maps as tables, the layers left as they are: {[layer] = {w = , h = , wrap = , and the w * h entries from 1, row by row}},
+ * an entry being the tile plus 1024 if it is flipped across and 2048 if up and down (a file with no map: an empty table); and the file's tile size. The file is checked,
+ * then closed while the memory for its maps is found (which can fail with an error, and must not leave it open), then read. */
+static int l_readmap(lua_State *L)
+{
+    const char *path = luaL_checkstring(L, 1);
+    file_io_t f;
+    tgf_io_t io;
+    tgf_info_t info;
+    char why[160];
+    if (open_tgf(path, &f, &io, &info, why, sizeof why) < 0)
+        return luaL_error(L, "readmap: %s: %s", path, why);
+    fs_close(f.fd);
+    tgf_map_t was[TGF_LAYERS];
+    uint16_t *buf[TGF_LAYERS] = {NULL};
+    for (int k = 0; k < TGF_LAYERS; k++) {
+        was[k] = info.map[k];
+        if (info.map[k].present)   /* (each stays on the stack, so that it is not collected, until the end) */
+            buf[k] = lua_newuserdatauv(L, (size_t)info.map[k].w * info.map[k].h * sizeof **buf, 0);
+    }
+    if (open_tgf(path, &f, &io, &info, why, sizeof why) < 0)
+        return luaL_error(L, "readmap: %s: %s", path, why);
+    int r = 0;
+    for (int k = 0; k < TGF_LAYERS && !r; k++) {
+        if (info.map[k].present != was[k].present || info.map[k].w != was[k].w || info.map[k].h != was[k].h)
+            r = TGF_EBROKEN;   /* (another file in its place in between) */
+        else if (buf[k])
+            r = tgf_read_map(&io, &info, k + 1, buf[k]);
+    }
+    fs_close(f.fd);
+    if (r < 0)
+        return luaL_error(L, "readmap: %s could not be read: %s", path, r == TGF_EBROKEN ? "it changed while it was read" : fs_strerror(r));
+    lua_createtable(L, TGF_LAYERS, 0);
+    for (int k = 0; k < TGF_LAYERS; k++) {
+        if (!buf[k])
+            continue;
+        const uint32_t n = info.map[k].w * info.map[k].h;
+        lua_createtable(L, (int)n, 3);
+        for (uint32_t i = 0; i < n; i++) {
+            lua_pushinteger(L, buf[k][i]);
+            lua_rawseti(L, -2, (lua_Integer)i + 1);
+        }
+        lua_pushinteger(L, info.map[k].w);
+        lua_setfield(L, -2, "w");
+        lua_pushinteger(L, info.map[k].h);
+        lua_setfield(L, -2, "h");
+        lua_pushboolean(L, info.map[k].flags & TGF_MAP_WRAPS);
+        lua_setfield(L, -2, "wrap");
+        lua_rawseti(L, -2, k + 1);
+    }
+    lua_pushinteger(L, info.tile_size);
+    return 2;
+}
+
+typedef struct {
+    int size;                              /* the tile size, for the header */
+    const uint16_t *entries[TGF_LAYERS];   /* NULL: no map for that layer */
+    uint32_t w[TGF_LAYERS], h[TGF_LAYERS];
+    int wraps[TGF_LAYERS];
+} data_map_job_t;
+
+static int data_map_body(const tgf_io_t *io, void *arg)
+{
+    const data_map_job_t *j = arg;
+    int r = tgf_write_header(io, j->size);
+    for (int k = 0; !r && k < TGF_LAYERS; k++)
+        if (j->entries[k])
+            r = tgf_write_map(io, k + 1, j->wraps[k] ? TGF_MAP_WRAPS : 0, j->w[k], j->h[k], j->entries[k]);
+    return r ? r : tgf_write_end(io);
+}
+
+/* A whole number field of the table at index t, at least 1 and at most `most`; 0 if it is not one. */
+static lua_Integer count_field(lua_State *L, int t, const char *name, lua_Integer most)
+{
+    lua_getfield(L, t, name);
+    int isnum = 0;
+    const lua_Integer v = lua_tointegerx(L, -1, &isnum);
+    lua_pop(L, 1);
+    return isnum && v >= 1 && v <= most ? v : 0;
+}
+
+/* writemap(file, maps): maps as readmap gives them ({[layer] = {w = , h = , wrap = , entries}}, layers 1 to 4, any of them) into a file, as savemap
+ * writes one, of the graphics' tile size. All of it is checked before the file is touched: the layers' numbers, the sizes, and every entry (a tile 0
+ * to 255, plus 1024 and 2048 for the flips). */
+static int l_writemap(lua_State *L)
+{
+    const char *path = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    tl_game_t *G = need_game(L);
+    data_map_job_t j = {.size = 1 << G->size_log2};
+    lua_pushnil(L);
+    while (lua_next(L, 2)) {
+        const lua_Integer k = lua_isinteger(L, -2) ? lua_tointeger(L, -2) : 0;
+        if (k < 1 || k > TGF_LAYERS)
+            return luaL_error(L, "writemap: the maps are numbered by their layers, 1 to %d", TGF_LAYERS);
+        lua_pop(L, 1);
+    }
+    int any = 0;
+    for (int k = 0; k < TGF_LAYERS; k++) {
+        if (lua_rawgeti(L, 2, k + 1) == LUA_TNIL) {
+            lua_pop(L, 1);
+            continue;
+        }
+        if (!lua_istable(L, -1))
+            return luaL_error(L, "writemap: map %d is a %s, not a table", k + 1, luaL_typename(L, -1));
+        const int m = lua_gettop(L);   /* (it and its entries stay on the stack until the file is written) */
+        const lua_Integer w = count_field(L, m, "w", TGF_MAP_MAX), h = count_field(L, m, "h", TGF_MAP_MAX);
+        if (!w || !h || w * h > (lua_Integer)TGF_MAP_MAX)
+            return luaL_error(L, "writemap: map %d: w and h are whole numbers from 1, w * h at most %d", k + 1, (int)TGF_MAP_MAX);
+        lua_getfield(L, m, "wrap");
+        j.wraps[k] = lua_toboolean(L, -1);
+        lua_pop(L, 1);
+        uint16_t *e = lua_newuserdatauv(L, (size_t)(w * h) * sizeof *e, 0);
+        for (lua_Integer i = 0; i < w * h; i++) {
+            lua_rawgeti(L, m, i + 1);
+            int isnum = 0;
+            const lua_Integer v = lua_tointegerx(L, -1, &isnum);
+            lua_pop(L, 1);
+            if (!isnum || v < 0 || v > (TG_HFLIP | TG_VFLIP | TG_TILE_MASK) || (v & TG_TILE_MASK) >= TL_TILES)
+                return luaL_error(L, "writemap: map %d at %d, %d (entry %d): not a tile 0 to %d with its flips (+1024 across, +2048 up and down)", k + 1,
+                                  (int)(i % w), (int)(i / w), (int)(i + 1), TL_TILES - 1);
+            e[i] = (uint16_t)v;
+        }
+        j.entries[k] = e;
+        j.w[k] = (uint32_t)w;
+        j.h[k] = (uint32_t)h;
+        any = 1;
+    }
+    if (!any)
+        return luaL_error(L, "writemap: there is no map to write");
+    char why[160];
+    if (write_tgf(path, data_map_body, &j, why, sizeof why) < 0)
+        return luaL_error(L, "writemap: %s: %s", path, why);
+    return 0;
+}
+
 #define F(n) {#n, l_##n}
 void tl_game_open(lua_State *L)
 {
     E = tl_env_current();
     static const luaL_Reg functions[] = {
-        F(gfx), F(palette), F(tiledef), F(sprdef), F(tilerow), F(sprrow), F(tilepix), F(sprpix), F(loadgfx), F(loadmap), F(savegfx), F(savemap),
+        F(gfx), F(palette), F(tiledef), F(sprdef), F(tilerow), F(sprrow), F(tilepix), F(sprpix), F(loadgfx), F(loadmap), F(savegfx), F(savemap), F(readmap), F(writemap),
         F(newmap), F(layer), F(solidlayer), F(parallax), F(wrap), F(tile), F(gettile), F(tilefill), F(tilestr), F(settileflags), F(tileflag), F(tilebox), F(camera), F(camx), F(camy), F(follow), F(followlimit),
         F(actor), F(actorfree), F(actorpos), F(actorx), F(actory), F(actorvel), F(actortile), F(actorsize), F(actorflip), F(actorhide), F(actorprio),
         F(actorbox), F(actoruser), F(actorlayer), F(animdef), F(actoranim), F(animdone), F(animframe), F(ysort), F(actormove), F(hitx), F(hity), F(hittile), F(hitflags),

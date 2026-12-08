@@ -107,7 +107,7 @@ int main(int argc, char **argv)
         if (system(cmd) != 0)
             tg_console_puts(&env.con, "The editor could not be run (make tde_ed).\n");
         if (tl_env_load(&env, env.edit_name) < 0)
-            env.length = 0;
+            env.path[0] = env.name[0] = 0;   /* (no program) */
         tg_console_puts(&env.con, "\n");
     }
     tl_env_close(&env);

@@ -1,5 +1,6 @@
--- DRAW: the sprite and tile editor. It draws the tiles, sprites, palette, tile flags and animation tables of a graphics file (TGF: what loadgfx
--- reads and savegfx writes). RUN it and give the file's name; a file that is not there is made, with tiles of 8 or 16 pixels.
+-- DRAW: the sprite, tile and map editor. It draws the tiles, sprites, palette, tile flags and animation tables of a graphics file (TGF: what loadgfx
+-- reads and savegfx writes), and the maps of a level with its tiles (a map file of its own, of up to four layers: what loadmap reads). RUN it and
+-- give the graphics file's name; a file that is not there is made, with tiles of 8 or 16 pixels.
 --
 -- The mouse: the left button draws with colour A, the right one with colour B (see-through at first, so it rubs out), the middle one picks up the
 -- colour under it. Click a tile or sprite in the sheet on the right to draw it (or one of its group of four, 4n to 4n + 3, shown two by two beside
@@ -13,9 +14,17 @@
 --       , . the tile before, after  [ ] colour A before, after  E edit colour A's red, green and blue (arrows, Page Up and Down; Enter ends)
 --       1 to 8 the tile's flags (1 solid, 2 one-way, 3 trigger, 4 to 8 the game's own)
 --       F1 tiles  F2 sprites  F3 animation tables: < > the table, M its mode, + add the sprite, - take the frame out, [ ] the frame's time
---       F4 or ? these keys, a page of them (with tiles of 16 pixels, four pages: Page Up and Down, the arrows, the wheel or a click turn them;
---       F4, ? or Escape goes back)
---       Ctrl+S save  Ctrl+O open another file  Escape leave
+--       F4 the map (below)
+--       F5 or ? these keys, a page of them (more than one: Page Up and Down, the arrows, the wheel or a click turn them; F5, ? or Escape goes back)
+--       Ctrl+S save (the graphics, and the map if it changed)  Ctrl+O open another file  Escape leave
+--
+-- The map (F4): the map file is the graphics file's name with .MAP (Ctrl+O there opens another), made with a layer of 64 x 32 tiles (32 x 16 of 16
+-- pixels) if it is not there. The left button puts down tile A, the tile being drawn (click one in the sheet, or , . to change it), the right one
+-- tile B (0 at first: it rubs out; the right button in the sheet, or [ ]); the middle one picks a tile up from the map as A. The same tools as the
+-- drawing, on the map's cells. X and Y flip A as it is put down. W A S D scroll (Shift: a page), as does the wheel; Home goes to the top left.
+-- 1 to 4 the layer to draw (a new one is the size of the one before); N its size, typed (0 takes it away); M whether it wraps; Delete clears it;
+-- O shows the layer behind under it, or not; G the grid; Z undo (the map's own). The layer behind shows through the see-through pixels; where
+-- there is none, U's background does.
 --
 -- The editor's text needs some letters in the file's tiles: if the file has none, it puts them in tiles that are empty (transparent, no flags), and
 -- they are saved with the file; if there are not enough empty tiles, it uses working tiles, which are never saved. Its colours are the standard
@@ -65,13 +74,27 @@ local KEYS = {
   "4-8 FOR THE GAME",
   "=TABS",
   "F1 TILES F2 SPRITES",
-  "F3 ANIMATION",
-  "F4 OR ? THESE KEYS",
+  "F3 ANIMATION F4 MAP",
+  "F5 OR ? THESE KEYS",
   "TAB THE NEXT ONE",
   "=ANIMATION F3",
   "+ ADD   - TAKE OUT",
   "[ ] FRAME TIME",
   "M MODE  < > TABLE",
+  "=MAP F4",
+  "LEFT/RIGHT TILE A/B",
+  "MIDDLE PICK A TILE",
+  "X Y FLIP TILE A",
+  "[ ] TILE B -/+",
+  "WASD WHEEL SCROLL",
+  "SHIFT+WASD A PAGE",
+  "HOME TOP LEFT",
+  "=MAP LAYERS",
+  "1-4 LAYER  N SIZE",
+  "O LAYER BEHIND",
+  "M LAYER WRAPS",
+  "DEL CLEAR LAYER",
+  "CTRL+O OTHER MAP",
   "=FILE",
   "CTRL+S SAVE",
   "CTRL+O OPEN ANOTHER",
@@ -115,8 +138,10 @@ local S, Z, CELLS                  -- the tile size; the drawing's zoom (128 pix
 local SHEETC                       -- the sheet's columns and rows on the screen (all 256 tiles of 8 pixels, a page of 64 of 16)
 local W_CANVAS, W_PAL, W_SHEET, W_FRAMES, W_FONT   -- working tiles: the drawing, the palette, the copies of sprites, of frames, a font
 local T_BLANK, T_PANEL, T_SEL, T_POINTER, T_FRAME, T_BOX0, T_BOX1, T_A, T_B, T_CHECK
+local T_OUT, T_GRID, T_FRAMEB, T_DIRTY  -- the map: outside a layer, its grid; tile B's frame in the sheet; unsaved (the number, with tiles of 16)
+local VW, VH                       -- the map's view: its cells across and down
 local file, dirty
-local tab = "tile"                 -- "tile", "spr" or "anim" (the sprites, and their animation tables)
+local tab = "tile"                 -- "tile", "spr", "anim" (the sprites, and their animation tables) or "map"
 local cur = {tile = 1, spr = 0}    -- the tile and the sprite being drawn
 local top = {tile = 0, spr = 0}    -- the sheet's first row on the screen
 local A, B = 70, 0                 -- the colours of the left and right buttons (70 is "F", white at first)
@@ -143,7 +168,8 @@ local stroke                       -- the drawing going on (a button held on the
 local pending                      -- a line or box started from the keys: its first end
 local rgb_edit, chan = false, 1    -- the colour A editor, and which of red, green, blue
 local rgb_before                   -- colour A as it was when the editor opened
-local ask                          -- a question on the status line: "quit" or "open"
+local ask                          -- a question on the status line: {yes = what Y does, no = what N does}
+local input                        -- a line being typed on the status line: {label =, text =, done = what Enter does with it, fresh =}
 local anim_n, anim_sel = 1, 1      -- the animation table, and its frame
 local actor_id                     -- the preview of the sprite (or the animation playing)
 local group_id                     -- the sprite's group of four: an actor of two by two sprites, as a game would show them
@@ -151,6 +177,15 @@ local quit = false
 local keys_page                    -- the page of the keys tab being shown (F4), over the tab `tab`; nil when it is not
 local key_places, key_pages        -- where each line of KEYS goes, {page, x, y}, and how many pages there are
 local shown_status                 -- what the status line shows (nil: it must be drawn again)
+-- The map (F4): {name = its file, layers = {[n] = {w =, h =, wrap =, and its w * h entries}}}, as readmap gives it; nil until the tab is opened.
+local map, map_dirty
+local lay = 1                      -- the layer being drawn
+local vx, vy = 0, 0                -- the layer's cell at the view's top left
+local mapB, mflip = 0, 0           -- the right button's tile; the flips tile A is put down with (1 across, 2 up and down)
+local behind = true                -- the layer behind shown under the one being drawn
+local map_over = {}                -- what a line or box being dragged puts over the layer: its entries by index
+local map_undo, map_redo = {}, {}
+local mstroke, mpending            -- the map's drawing going on; a line or box started from the keys
 
 -- The working tiles, from 256: where each part begins (with 64 for letters if the file has no room for them). Returns how many there are.
 local function plan(size, font_tiles)
@@ -164,6 +199,8 @@ local function plan(size, font_tiles)
   W_FRAMES = W_SHEET + SHEETC * SHEETC
   local u = W_FRAMES + 32
   T_BLANK, T_PANEL, T_SEL, T_POINTER, T_FRAME, T_BOX0, T_BOX1, T_A, T_B, T_CHECK = u, u + 1, u + 2, u + 3, u + 4, u + 5, u + 6, u + 7, u + 8, u + 9
+  T_OUT, T_GRID, T_FRAMEB, T_DIRTY = u + 10, u + 11, u + 12, u + 13
+  VW, VH = 192 // S, 192 // S
   W_FONT = u + 16
   return W_FONT + font_tiles - 256
 end
@@ -177,6 +214,15 @@ local function checker()
     for x = 0, S - 1 do
       t[#t + 1] = ch(((x // 4) + (y // 4)) % 2 == 0 and b[2] or b[3])
     end
+  end
+  return table.concat(t)
+end
+
+-- The map's grid: a line along the top and the left of each cell, in the background's grid colour, see-through elsewhere.
+local function grid_tile()
+  local t, g = {}, BACKS[back][4]
+  for y = 0, S - 1 do
+    for x = 0, S - 1 do t[#t + 1] = ch((x == 0 or y == 0) and g or 0) end
   end
   return table.concat(t)
 end
@@ -220,13 +266,24 @@ local function status(s, seconds)
   msg, msg_until = s, millis() + (seconds or 2) * 1000
 end
 
+-- A question on the status line: Y does `yes`, N `no` (if there is one), Escape neither.
+local function confirm(question, yes, no)
+  ask = {yes = yes, no = no}
+  status(question, 3600)
+end
+
+-- A line to type on the status line, starting as `text` (the first key typed takes its place); Enter gives it to `done`, Escape gives it up.
+local function prompt(label, text, done)
+  input = {label = label, text = text, done = done, fresh = true}
+end
+
 -- ---- the drawing ----
 
-local function kind() return tab == "tile" and "tile" or "spr" end
+local function kind() return (tab == "tile" or tab == "map") and "tile" or "spr" end   -- (the map is drawn with the tiles)
 local function item() return cur[kind()] end
 
 local function item_string()
-  if tab == "tile" then return tiledef(cur.tile) end
+  if kind() == "tile" then return tiledef(cur.tile) end
   return sprdef(cur.spr)
 end
 
@@ -286,29 +343,42 @@ local function fill1(x, y, w, h, t)   -- layer 1, in pixels
   tilefill(x // S, y // S, w // S, h // S, t)
 end
 
+-- The tabs, and the number of the tile or sprite being drawn at the right: "#081*" with tiles of 8 (* something not saved); with tiles of 16 there is
+-- room for "081" only after the tabs (the keys tab is "?"), on red when something is not saved.
+local TABS = {"TIL", "SPR", "ANI", "MAP", "KEY"}
+local function tab_name(i) return (i == 5 and S == 16) and "?" or TABS[i] end
+
 local function draw_tabs()
-  local names = {"TIL", "SPR", "ANI", "KEY"}
-  local on = keys_page and 4 or ({tile = 1, spr = 2, anim = 3})[tab]
-  for i = 1, 4 do
-    fill1((i - 1) * 4 * S, 0, 3 * S, S, on == i and T_SEL or T_PANEL)
-    say((i - 1) * 4 * S, 0, names[i])
+  local on = keys_page and 5 or ({tile = 1, spr = 2, anim = 3, map = 4})[tab]
+  for i = 1, 5 do
+    fill1((i - 1) * 4 * S, 0, #tab_name(i) * S, S, on == i and T_SEL or T_PANEL)
+    say((i - 1) * 4 * S, 0, tab_name(i))
   end
-  local num = string.format(S == 8 and "#%03d" or "%03d", item()) .. (dirty and "*" or " ")   -- (no # with tiles of 16: a space after KEY)
-  say(320 - #num * S, 0, num, #num)
+  local unsaved = dirty or map_dirty
+  if S == 8 then
+    local num = string.format("#%03d", item()) .. (unsaved and "*" or " ")
+    say(320 - #num * S, 0, num, #num)
+  else
+    fill1(320 - 3 * S, 0, 3 * S, S, unsaved and T_DIRTY or T_PANEL)
+    say(320 - 3 * S, 0, string.format("%03d", item()), 3)
+  end
 end
 
+-- The frame round the tile or sprite being drawn in the sheet (and, on the map, round tile B).
 local function draw_selection()
   layer(3)
   tilefill(192 // S, 16 // S, SHEETC, SHEETC, T_BLANK)
-  local row = item() // SHEETC - top[kind()]
-  if row >= 0 and row < SHEETC then
-    tile(192 // S + item() % SHEETC, 16 // S + row, T_FRAME)
+  local function frame(n, t)
+    local row = n // SHEETC - top[kind()]
+    if row >= 0 and row < SHEETC then tile(192 // S + n % SHEETC, 16 // S + row, t) end
   end
+  if tab == "map" and mapB ~= item() then frame(mapB, T_FRAMEB) end
+  frame(item(), T_FRAME)
 end
 
 local function sheet_copy(n)          -- a sprite into its place on the sheet, if it is on the screen
   local row = n // SHEETC - top.spr
-  if tab ~= "tile" and row >= 0 and row < SHEETC then
+  if kind() == "spr" and row >= 0 and row < SHEETC then
     tiledef(W_SHEET + row * SHEETC + n % SHEETC, sprdef(n))
   end
 end
@@ -322,7 +392,7 @@ local function draw_sheet()
     for col = 0, SHEETC - 1 do
       local n = (top[kind()] + row) * SHEETC + col
       local t = n
-      if tab ~= "tile" then
+      if kind() == "spr" then
         t = W_SHEET + row * SHEETC + col
         tiledef(t, sprdef(n))
       end
@@ -473,7 +543,13 @@ local function draw_bottom()
   draw_buttons()
 end
 
+local draw_map_screen   -- (below: the map tab's screen)
+
 local function draw_all()
+  if tab == "map" then
+    draw_map_screen()
+    return
+  end
   layer(1)
   tilefill(0, 0, 320 // S, 240 // S, T_PANEL)
   for cy = 0, CELLS - 1 do
@@ -553,7 +629,7 @@ end
 
 local function commit()
   local s = string.char(table.unpack(pix))
-  if tab == "tile" then tiledef(cur.tile, s) else sprdef(cur.spr, s) end
+  if kind() == "tile" then tiledef(cur.tile, s) else sprdef(cur.spr, s) end
   dirty = true
   shown_changed()
 end
@@ -797,9 +873,597 @@ local function scroll_sheet(d)
   end
 end
 
+-- The background (U): what the see-through pixels show.
+local function set_back(d)
+  back = (back - 1 + d) % #BACKS + 1
+  tiledef(T_CHECK, checker())
+  tiledef(T_GRID, grid_tile())
+  draw_canvas()
+  if tab ~= "anim" and tab ~= "map" then draw_colours() end   -- (a see-through A or B; the animation tables have the row instead)
+  status("BACK: " .. BACKS[back][1])
+end
+
+local mp = {}   -- the map's functions that the rest uses (the map's own are local to the function below: a function has a limit of 200 locals)
+local function map_code()
+-- ---- the map (F4) ----
+-- Its layers are kept as readmap gives them. The view (192 pixels square below the tabs) shows the part of the layer being drawn that is on the
+-- screen: its entries on the editor's layer 2, over the layer behind it (or the checks, or the dark of outside the layer) on layer 1, with the grid
+-- on layer 3. Tile A is the tile the other tabs draw (cur.tile).
+
+local MAP_MOST = 65536             -- the most tiles in a layer the editor makes (it holds them in a Lua table)
+local MAP_UNDO = 30                -- steps kept (a step can hold a whole layer)
+local MAP_BUTTONS = {{"P", "F", "L", "R"}, {"B", "K", "X", "Y"}, {"1", "2", "3", "4"}, {"G", "O", "M", "N"}}
+local MAP_HINTS = {P = "PEN", F = "FILL", L = "LINE", R = "RECTANGLE", B = "BOX", K = "PICK A TILE UP", X = "FLIP A ACROSS", Y = "FLIP A UP/DOWN",
+                   G = "GRID", O = "THE LAYER BEHIND", M = "THE LAYER WRAPS", N = "THE LAYER SIZE"}
+
+local function new_layer(w, h, wrap)
+  local t = {w = w, h = h, wrap = wrap or false}
+  for i = 1, w * h do t[i] = 0 end
+  return t
+end
+
+local function map_layer() return map.layers[lay] end
+
+local function first_layer()
+  for n = 1, 4 do
+    if map.layers[n] then return n end
+  end
+end
+
+local function entry_at(L, x, y)   -- nil outside the layer
+  if L and x >= 0 and y >= 0 and x < L.w and y < L.h then return L[y * L.w + x + 1] end
+end
+
+local function behind_layer()      -- the nearest layer under the one being drawn, if it is shown
+  if behind then
+    for n = lay - 1, 1, -1 do
+      if map.layers[n] then return map.layers[n] end
+    end
+  end
+end
+
+local function put_entry(cx, cy, e) tile(cx, cy, e & 1023, (e >> 10) & 3) end
+
+local function in_view(x, y) return x >= 0 and x < 192 and y >= 16 and y < 208 end
+
+-- The layer's cell under the pointer (kept inside the view).
+local function view_cell()
+  return vx + math.max(0, math.min(VW - 1, mx // S)), vy + math.max(0, math.min(VH - 1, (my - 16) // S))
+end
+
+local blank0                       -- tile 0 is all see-through (as it is in most games: the empty tile), so the checks show where the layer behind has it
+
+-- The view's cell cx, cy, from L (the layer being drawn) and B (the one behind, or nil).
+local function draw_map_cell(cx, cy, L, B)
+  local x, y, sy = vx + cx, vy + cy, 16 // S + cy
+  local e = entry_at(L, x, y)
+  layer(1)
+  if not e then
+    tile(cx, sy, T_OUT)
+  else
+    local b = entry_at(B, x, y)
+    if b and (b & 1023 ~= 0 or not blank0) then put_entry(cx, sy, b) else tile(cx, sy, T_CHECK) end
+  end
+  layer(2)
+  if e then put_entry(cx, sy, map_over[y * L.w + x + 1] or e) else tile(cx, sy, T_BLANK) end
+  layer(3)
+  tile(cx, sy, grid and T_GRID or T_BLANK)
+end
+
+local function draw_map_view()
+  local L, B = map_layer(), behind_layer()
+  blank0 = tiledef(0) == string.rep("\0", S * S)
+  for cy = 0, VH - 1 do
+    for cx = 0, VW - 1 do draw_map_cell(cx, cy, L, B) end
+  end
+end
+
+local function map_cell_changed(x, y)
+  if x >= vx and y >= vy and x < vx + VW and y < vy + VH then draw_map_cell(x - vx, y - vy, map_layer(), behind_layer()) end
+end
+
+local function draw_map_buttons()
+  local on = {[tool] = true, X = mflip & 1 == 1, Y = mflip & 2 == 2, G = grid, O = behind, M = map_layer().wrap, [tostring(lay)] = true}
+  for r, row in ipairs(MAP_BUTTONS) do
+    for c, k in ipairs(row) do
+      local t = T_PANEL
+      if on[k] then t = T_SEL elseif tonumber(k) and map.layers[tonumber(k)] then t = T_OUT end   -- (the layers there are, on grey)
+      fill1(192 + (c - 1) * 2 * S, 144 + (r - 1) * 16, S, S, t)
+    end
+    say(192, 144 + (r - 1) * 16, table.concat(row, " "), 128 // S)
+  end
+end
+
+-- Below the view: tiles A (as it is put down) and B, then the layer, its size, and (with tiles of 8) the map's file.
+local function draw_map_info()
+  fill1(0, 208, 320, 16, T_PANEL)
+  layer(2)
+  tilefill(0, 208 // S, 320 // S, 16 // S, T_BLANK)
+  fill1(0, 208, 2 * S, S, T_CHECK)
+  layer(2)
+  put_entry(0, 208 // S, cur.tile | (mflip << 10))
+  tile(1, 208 // S, mapB)
+  local L = map_layer()
+  local s = string.format("L%d %dX%d", lay, L.w, L.h) .. (L.wrap and " WRAPS" or "")
+  if S == 8 then s = s .. "  " .. map.name end
+  say(3 * S, 208, s, 320 // S - 3)
+end
+
+draw_map_screen = function()
+  layer(1)
+  tilefill(0, 0, 320 // S, 240 // S, T_PANEL)
+  for n = 2, 3 do
+    layer(n)
+    tilefill(0, 0, 320 // S, 240 // S, T_BLANK)
+  end
+  actorhide(actor_id, true)
+  actorhide(group_id, true)
+  draw_tabs()
+  draw_sheet()
+  draw_map_view()
+  draw_map_buttons()
+  draw_map_info()
+  shown_status = nil
+end
+
+local function map_clamp_view()
+  local L = map_layer()
+  vx = math.max(0, math.min(vx, L.w - VW))
+  vy = math.max(0, math.min(vy, L.h - VH))
+end
+
+local map_stroke_move   -- (below)
+
+local function map_scroll(dx, dy)
+  local ox, oy = vx, vy
+  vx, vy = vx + dx, vy + dy
+  map_clamp_view()
+  if vx ~= ox or vy ~= oy then
+    draw_map_view()
+    map_stroke_move()   -- (the pointer is over another cell now)
+  end
+end
+
+local function map_remember(step)
+  map_undo[#map_undo + 1] = step
+  if #map_undo > MAP_UNDO then table.remove(map_undo, 1) end
+  map_redo = {}
+  if not map_dirty then
+    map_dirty = true
+    draw_tabs()
+  end
+end
+
+-- Tile A (and its flips, if given), and B.
+local function map_set_a(n, f)
+  cur.tile = n % 256
+  if f then mflip = f end
+  local row = cur.tile // SHEETC
+  if row < top.tile or row >= top.tile + SHEETC then
+    top.tile = math.min(row, 256 // SHEETC - SHEETC)
+    draw_sheet()
+  else
+    draw_selection()
+  end
+  draw_tabs()
+  draw_map_buttons()
+  draw_map_info()
+end
+
+local function map_set_b(n)
+  mapB = n % 256
+  draw_selection()
+  draw_map_info()
+end
+
+-- ---- the map's tools ----
+
+local put_cells   -- the step map_put keeps what it changes in: {[index] = what was there}
+
+local function map_put(x, y, e)
+  local L = map_layer()
+  if entry_at(L, x, y) then
+    local i = y * L.w + x + 1
+    if L[i] ~= e then
+      if put_cells[i] == nil then put_cells[i] = L[i] end
+      L[i] = e
+      map_cell_changed(x, y)
+    end
+  end
+end
+
+local function over_put(x, y, e)
+  local L = map_layer()
+  if entry_at(L, x, y) then map_over[y * L.w + x + 1] = e end
+end
+
+local function map_flood(x, y, e)
+  local L = map_layer()
+  local from = entry_at(L, x, y)
+  if from == nil or from == e then return end
+  local stack = {x, y}
+  while #stack > 0 do
+    local py = table.remove(stack)
+    local px = table.remove(stack)
+    if entry_at(L, px, py) == from then
+      map_put(px, py, e)
+      stack[#stack + 1] = px + 1; stack[#stack + 1] = py
+      stack[#stack + 1] = px - 1; stack[#stack + 1] = py
+      stack[#stack + 1] = px; stack[#stack + 1] = py + 1
+      stack[#stack + 1] = px; stack[#stack + 1] = py - 1
+    end
+  end
+end
+
+local function map_stroke_end()
+  local s = mstroke
+  if not s then return end
+  mstroke = nil
+  put_cells = s.step.cells
+  if s.ax then
+    map_over = {}
+    shape(s.ax, s.ay, s.x, s.y, s.e, map_put)
+    draw_map_view()
+  end
+  if next(s.step.cells) then map_remember(s.step) end
+end
+
+map_stroke_move = function()
+  local s = mstroke
+  if not s then return end
+  local x, y = view_cell()
+  if x == s.x and y == s.y then return end
+  if s.ax then
+    s.x, s.y = x, y
+    map_over = {}
+    shape(s.ax, s.ay, x, y, s.e, over_put)
+    draw_map_view()
+  else
+    put_cells = s.step.cells
+    line(s.x, s.y, x, y, s.e, map_put)
+    s.x, s.y = x, y
+  end
+end
+
+-- What the map is doing ends: a stroke, a line or box from the keys.
+local function map_stop()
+  map_stroke_end()
+  if mpending then
+    mpending, map_over = nil, {}
+    draw_map_view()
+  end
+end
+
+-- A button went down on the view (from the keys: `keys` is true, and it comes up again at once).
+local function map_press(btn, keys)
+  map_stroke_end()
+  local x, y = view_cell()
+  if tool == "K" then
+    local e = entry_at(map_layer(), x, y)
+    if e and btn == 1 then map_set_a(e & 1023, e >> 10) elseif e then map_set_b(e & 1023) end
+    return
+  end
+  local e = btn == 1 and (cur.tile | (mflip << 10)) or mapB
+  local step = {lay = lay, cells = {}}
+  put_cells = step.cells
+  if tool == "F" then
+    map_flood(x, y, e)
+    if next(step.cells) then map_remember(step) end
+  elseif tool == "P" then
+    mstroke = {btn = btn, e = e, step = step, x = x, y = y}
+    map_put(x, y, e)
+    if keys then map_stroke_end() end
+  elseif keys then
+    if mpending then
+      mstroke = {btn = btn, e = mpending.e, step = step, ax = mpending.x, ay = mpending.y, x = x, y = y}
+      mpending = nil
+      map_stroke_end()
+    else
+      mpending = {x = x, y = y, e = e}
+      map_over = {}
+      over_put(x, y, e)
+      draw_map_view()
+      status("SPACE AT OTHER END")
+    end
+  else
+    mstroke = {btn = btn, e = e, step = step, ax = x, ay = y, x = x, y = y}
+    map_over = {}
+    over_put(x, y, e)
+    draw_map_view()
+  end
+end
+
+local function map_pick()          -- the middle button: tile A, as it is there
+  local x, y = view_cell()
+  local e = entry_at(map_layer(), x, y)
+  if e then map_set_a(e & 1023, e >> 10) end
+end
+
+-- ---- the map's undo, and its layers ----
+
+-- Puts a step back; returns the step that undoes that. A step is some cells of a layer, a layer's wrapping, or a whole layer (false: none).
+local function map_swap(step)
+  if step.cells then
+    local L, back = map.layers[step.lay], {}
+    for i, old in pairs(step.cells) do
+      back[i] = L[i]
+      L[i] = old
+    end
+    return {lay = step.lay, cells = back}
+  elseif step.wrap ~= nil then
+    local L = map.layers[step.lay]
+    local was = L.wrap
+    L.wrap = step.wrap
+    return {lay = step.lay, wrap = was}
+  end
+  local now = map.layers[step.lay] or false
+  map.layers[step.lay] = step.whole or nil
+  return {lay = step.lay, whole = now}
+end
+
+local function map_undo_redo(from, to, what)
+  map_stop()
+  local step = table.remove(from)
+  if not step then
+    status("NOTHING TO " .. what)
+    return
+  end
+  to[#to + 1] = map_swap(step)
+  lay = map.layers[step.lay] and step.lay or first_layer()   -- (the layer it changed)
+  map_clamp_view()
+  map_dirty = true
+  draw_map_screen()
+end
+
+local function map_layer_key(n)
+  map_stop()
+  if map.layers[n] then
+    lay = n
+    map_clamp_view()
+    draw_map_view()
+    draw_map_buttons()
+    draw_map_info()
+    return
+  end
+  confirm(string.format("NEW LAYER %d? Y N", n), function()
+    local L = map_layer()
+    map.layers[n] = new_layer(L.w, L.h)
+    map_remember({lay = n, whole = false})
+    lay = n
+    draw_map_view()
+    draw_map_buttons()
+    draw_map_info()
+    status(string.format("NEW LAYER %dX%d", L.w, L.h), 3)
+  end)
+end
+
+local function map_wrap()
+  local L = map_layer()
+  map_remember({lay = lay, wrap = L.wrap})
+  L.wrap = not L.wrap
+  draw_map_buttons()
+  draw_map_info()
+end
+
+local function map_clear()
+  map_stop()
+  confirm(string.format("CLEAR LAYER %d? Y N", lay), function()
+    local L = map_layer()
+    map_remember({lay = lay, whole = L})
+    map.layers[lay] = new_layer(L.w, L.h, L.wrap)
+    draw_map_view()
+  end)
+end
+
+-- N: the layer's size, typed as 64X32 (what fits of it is kept); 0 takes the layer away, if there is another.
+local function map_size(text)
+  local L = map_layer()
+  if text:match("^%s*0%s*$") then
+    local other
+    for n = 1, 4 do
+      if n ~= lay and map.layers[n] and not other then other = n end
+    end
+    if not other then
+      status("THE ONLY LAYER STAYS", 3)
+      return
+    end
+    map_remember({lay = lay, whole = L})
+    map.layers[lay] = nil
+    lay = other
+    map_clamp_view()
+    draw_map_screen()
+    return
+  end
+  local w, h = text:match("^%s*(%d+)%s*[xX%*]%s*(%d+)%s*$")
+  w, h = tonumber(w), tonumber(h)
+  if not w or w < 1 or h < 1 then
+    status("TYPE A SIZE: 64X32", 3)
+    return
+  end
+  if w * h > MAP_MOST then
+    status(string.format("%d TILES AT MOST", MAP_MOST), 3)
+    return
+  end
+  if w == L.w and h == L.h then return end
+  local t = new_layer(w, h, L.wrap)
+  for y = 0, math.min(h, L.h) - 1 do
+    for x = 0, math.min(w, L.w) - 1 do t[y * w + x + 1] = L[y * L.w + x + 1] end
+  end
+  map_remember({lay = lay, whole = L})
+  map.layers[lay] = t
+  map_clamp_view()
+  draw_map_view()
+  draw_map_buttons()
+  draw_map_info()
+end
+
+-- ---- the map's file ----
+
+local function default_map_name()  -- the graphics file's name with .MAP (.map if it is in small letters)
+  local base, ext = file:match("^(.*)%.(%w+)$")
+  if base then return base .. "." .. (ext == ext:lower() and "map" or "MAP") end
+  return file .. ".MAP"
+end
+
+-- The map in the file `name`, or a new one of that name if there is no such file. False (and the map as it was) if the file is no map.
+local function open_map(name)
+  local f = io.open(name, "r")
+  if f then
+    f:close()
+    local ok, m, size = pcall(readmap, name)
+    if not ok then
+      status("NOT A MAP: SEE TEXT", 4)
+      print(m)
+      return false
+    end
+    if not next(m) then
+      status("NO MAP IN " .. name, 4)
+      return false
+    end
+    map = {name = name, layers = m}
+    if size ~= S then status(string.format("ITS TILES: %d PIXELS", size), 4) end
+  else
+    map = {name = name, layers = {[1] = new_layer(512 // S, 256 // S)}}
+    status("NEW MAP " .. name, 3)
+  end
+  map_dirty, map_undo, map_redo, map_over, mstroke, mpending = false, {}, {}, {}, nil, nil
+  lay, vx, vy = first_layer(), 0, 0
+  return true
+end
+
+local function ensure_map()
+  if map or open_map(default_map_name()) then return end
+  for i = 1, 99 do                   -- (a file of that name that is no map: a new map, under a name no file has, so that saving it loses nothing)
+    local name = "NEW" .. i .. ".MAP"
+    local f = io.open(name, "r")
+    if not f then
+      open_map(name)
+      return
+    end
+    f:close()
+  end
+end
+
+local function save_map()
+  local ok, err = pcall(writemap, map.name, map.layers)
+  if ok then
+    map_dirty = false
+  else
+    status("MAP NOT SAVED", 4)
+    print(err)
+  end
+  return ok
+end
+
+
+-- Ctrl+O on the map: another map, its name typed.
+local function ask_map()
+  prompt("MAP: ", map.name, function(name)
+    if name ~= "" and open_map(name) then draw_map_screen() end
+  end)
+end
+
+-- A key on the map; false for those it leaves to on_key (the pointer, its buttons, the tabs, saving and leaving).
+local function map_key(k)
+  if k == "up" or k == "down" or k == "left" or k == "right" or k == " " or k == "enter" or k == "escape" or k == "ctrl+s" or k == "tab"
+     or k:match("^f%d+$") then
+    return false
+  end
+  local u = #k == 1 and k:upper()
+  if k == "ctrl+o" then
+    map_stop()
+    if map_dirty then
+      confirm("SAVE MAP FIRST? Y N", function() if save_map() then draw_tabs() ask_map() end end, ask_map)
+    else
+      ask_map()
+    end
+  elseif k == "ctrl+z" or k == "z" then map_undo_redo(map_undo, map_redo, "UNDO")
+  elseif k == "ctrl+y" or k == "Z" then map_undo_redo(map_redo, map_undo, "REDO")
+  elseif k == "home" then map_scroll(-vx, -vy)
+  elseif k == "w" or k == "W" then map_scroll(0, k == "W" and -VH or -1)
+  elseif k == "s" or k == "S" then map_scroll(0, k == "S" and VH or 1)
+  elseif k == "a" or k == "A" then map_scroll(k == "A" and -VW or -1, 0)
+  elseif k == "d" or k == "D" then map_scroll(k == "D" and VW or 1, 0)
+  elseif u == "X" or u == "Y" then
+    mflip = mflip ~ (u == "X" and 1 or 2)
+    draw_map_buttons()
+    draw_map_info()
+  elseif u == "G" then
+    grid = not grid
+    draw_map_view()
+    draw_map_buttons()
+  elseif u == "O" then
+    behind = not behind
+    draw_map_view()
+    draw_map_buttons()
+  elseif u == "M" then map_wrap()
+  elseif u == "N" then
+    map_stop()
+    local L = map_layer()
+    prompt("SIZE: ", string.format("%dX%d", L.w, L.h), map_size)
+  elseif k == "delete" then map_clear()
+  elseif k == "u" then set_back(1)
+  elseif k == "U" then set_back(-1)
+  elseif k == "," or k == "pageup" then map_set_a(cur.tile - 1)
+  elseif k == "." or k == "pagedown" then map_set_a(cur.tile + 1)
+  elseif k == "[" then map_set_b(mapB - 1)
+  elseif k == "]" then map_set_b(mapB + 1)
+  elseif #k == 1 and k >= "1" and k <= "4" then map_layer_key(k:byte() - 48)
+  elseif u == "P" or u == "F" or u == "L" or u == "R" or u == "B" or u == "K" then
+    map_stop()
+    tool = u
+    draw_map_buttons()
+  end
+  return true
+end
+
+-- A click on the map's screen: the view, the sheet (left: tile A, right: tile B), the buttons.
+local function map_click(btn, keys, x, y)
+  if in_view(x, y) then
+    map_press(btn, keys)
+  elseif x >= 192 and y >= 16 and y < 144 then
+    local n = (top.tile + (y - 16) // S) * SHEETC + (x - 192) // S
+    if btn == 1 then map_set_a(n) else map_set_b(n) end
+  elseif x >= 192 and y >= 144 and y < 208 then
+    local c, r = (x - 192) // S, (y - 144) // 16 + 1
+    local k = c % 2 == 0 and MAP_BUTTONS[r][c // 2 + 1]
+    if k then map_key(k:lower()) end
+  end
+end
+
+local function map_hover(x, y)
+  if in_view(x, y) then
+    local cx, cy = view_cell()
+    local e = entry_at(map_layer(), cx, cy)
+    if not e then return string.format("%03d,%03d OUTSIDE", cx, cy) end
+    return string.format("%03d,%03d T%03d", cx, cy, e & 1023) .. ({"", " X", " Y", " XY"})[(e >> 10) + 1]
+  elseif x >= 192 and y >= 16 and y < 144 then
+    return string.format("TILE %03d", (top.tile + (y - 16) // S) * SHEETC + (x - 192) // S)
+  elseif x >= 192 and y >= 144 and y < 208 then
+    local c, r = (x - 192) // S, (y - 144) // 16 + 1
+    local k = c % 2 == 0 and MAP_BUTTONS[r][c // 2 + 1]
+    local n = k and tonumber(k)
+    if n then
+      local L = map.layers[n]
+      return L and string.format("LAYER %d %dX%d", n, L.w, L.h) or string.format("LAYER %d: NONE", n)
+    elseif k then
+      return k .. " " .. MAP_HINTS[k]
+    end
+  elseif y >= 208 and y < 208 + S and x < 2 * S then
+    return x < S and string.format("A: TILE %03d", cur.tile) or string.format("B: TILE %03d", mapB)
+  end
+  return map.name .. (map_dirty and " *" or "")
+end
+
+
+mp.stop, mp.ensure, mp.save, mp.key, mp.click, mp.hover = map_stop, ensure_map, save_map, map_key, map_click, map_hover
+mp.stroke_move, mp.stroke_end, mp.pick, mp.in_view, mp.scroll = map_stroke_move, map_stroke_end, map_pick, in_view, map_scroll
+end
+map_code()
+
 local rgb_close   -- (below)
 
--- Whatever is going on ends: a stroke, a line from the keys, the colour editor (a step to undo, if it changed the colour).
+-- Whatever is going on ends: a stroke, a line from the keys, the colour editor (a step to undo, if it changed the colour), the map's drawing.
 local function stop_doing()
   stroke_end()
   if pending then
@@ -807,12 +1471,14 @@ local function stop_doing()
     draw_canvas()
   end
   if rgb_edit then rgb_close() end
+  if map then mp.stop() end
 end
 
 local function set_tab(t)
   if t == tab and not keys_page then return end
   stop_doing()
-  local all = keys_page or tab == "tile" or t == "tile"
+  if t == "map" then mp.ensure() end
+  local all = keys_page or tab == "tile" or t == "tile" or tab == "map" or t == "map"
   tab, keys_page = t, nil
   if all then
     draw_all()
@@ -858,7 +1524,7 @@ local function rgb_change(d)
 end
 
 local function rgb_open()
-  if tab == "anim" then return end
+  if tab == "anim" or tab == "map" then return end
   rgb_edit = true
   rgb_before = {palette(A)}
   rgb_before.i = A
@@ -940,17 +1606,26 @@ end
 
 -- ---- the file ----
 
+-- The graphics, and the map if it has changed.
 local function save()
   local ok, err = pcall(savegfx, file)
-  if ok then
-    dirty = false
-    status("SAVED " .. file)
-    draw_tabs()
-  else
+  if not ok then
     status("NOT SAVED: SEE TEXT", 4)
     print(err)
+    return false
   end
-  return ok
+  dirty = false
+  local saved = "SAVED " .. file
+  if map and map_dirty then
+    if not mp.save() then
+      draw_tabs()
+      return false
+    end
+    saved = saved .. " AND " .. map.name
+  end
+  status(saved)
+  draw_tabs()
+  return true
 end
 
 local start   -- (below)
@@ -966,17 +1641,9 @@ end
 -- ---- the keys ----
 
 local function move_pointer(dx, dy)
-  local step = in_canvas(mx, my) and Z or S
+  local step = (tab ~= "map" and in_canvas(mx, my)) and Z or S
   mouse(mx + dx * step, my + dy * step)
   mx, my = mouse()
-end
-
-local function set_back(d)
-  back = (back - 1 + d) % #BACKS + 1
-  tiledef(T_CHECK, checker())
-  draw_canvas()
-  if tab ~= "anim" then draw_colours() end   -- (a see-through A or B; the animation tables have the row instead)
-  status("BACK: " .. BACKS[back][1])
 end
 
 local ACTIONS = {
@@ -995,18 +1662,40 @@ local ACTIONS = {
   U = function() set_back(1) end,
 }
 
+-- A key typed into the status line's line.
+local function input_key(k)
+  local i = input
+  if k == "enter" then
+    input = nil
+    shown_status = nil
+    i.done(i.text)
+  elseif k == "escape" then
+    input = nil
+    status("")
+  elseif k == "backspace" or k == "delete" then
+    i.text = i.fresh and "" or i.text:sub(1, -2)
+    i.fresh = false
+  elseif #k == 1 and k ~= " " and CHARS:find(k:upper(), 1, true) then
+    if i.fresh then i.text, i.fresh = "", false end
+    if #i.label + #i.text < 320 // S - 1 then i.text = i.text .. k end
+  end
+end
+
 local function on_key(k, kclick)
+  if input then
+    input_key(k)
+    return
+  end
   if ask then
+    local a = ask
     if k == "y" or k == "Y" then
-      local what = ask
       ask = nil
-      if save() then
-        if what == "quit" then quit = true else open_other() end
-      end
+      status("")
+      a.yes()
     elseif k == "n" or k == "N" then
-      local what = ask
       ask = nil
-      if what == "quit" then quit = true else open_other() end
+      status("")
+      if a.no then a.no() end
     elseif k == "escape" then
       ask = nil
       status("")
@@ -1017,17 +1706,19 @@ local function on_key(k, kclick)
     if k == "f1" then set_tab("tile")
     elseif k == "f2" then set_tab("spr")
     elseif k == "f3" then set_tab("anim")
-    elseif k == "f4" or k == "?" or k == "escape" or k == "tab" then set_tab(tab)
+    elseif k == "f4" then set_tab("map")
+    elseif k == "f5" or k == "?" or k == "escape" or k == "tab" then set_tab(tab)
     elseif k == "pageup" or k == "up" or k == "left" or k == "," then keys_turn(-1)
     elseif k == "pagedown" or k == "down" or k == "right" or k == "." or k == " " then keys_turn(1)
     elseif k == "ctrl+s" then save()
     end
     return
   end
-  if k == "f4" or k == "?" then
+  if k == "f5" or k == "?" then
     show_keys()
     return
   end
+  if tab == "map" and mp.key(k) then return end
   if rgb_edit then
     if k == "up" then rgb_change(1) return
     elseif k == "down" then rgb_change(-1) return
@@ -1045,17 +1736,15 @@ local function on_key(k, kclick)
   elseif k == " " then if kclick then kclick(1) end
   elseif k == "enter" then if kclick then kclick(2) end
   elseif k == "escape" then
-    if dirty then
-      ask = "quit"
-      status("SAVE FIRST? Y N ESC", 3600)
+    if dirty or map_dirty then
+      confirm("SAVE FIRST? Y N ESC", function() if save() then quit = true end end, function() quit = true end)
     else
       quit = true
     end
   elseif k == "ctrl+s" then save()
   elseif k == "ctrl+o" then
-    if dirty then
-      ask = "open"
-      status("SAVE FIRST? Y N ESC", 3600)
+    if dirty or map_dirty then
+      confirm("SAVE FIRST? Y N ESC", function() if save() then open_other() end end, open_other)
     else
       open_other()
     end
@@ -1064,7 +1753,8 @@ local function on_key(k, kclick)
   elseif k == "f1" then set_tab("tile")
   elseif k == "f2" then set_tab("spr")
   elseif k == "f3" then set_tab("anim")
-  elseif k == "tab" then set_tab(tab == "tile" and "spr" or tab == "spr" and "anim" or "tile")
+  elseif k == "f4" then set_tab("map")
+  elseif k == "tab" then set_tab(({tile = "spr", spr = "anim", anim = "map", map = "tile"})[tab])
   elseif k == "delete" then replace(string.rep("\0", S * S))
   elseif k == "U" then set_back(-1)
   elseif k == "," or k == "pageup" then select_item(item() - 1)
@@ -1100,13 +1790,15 @@ local function press(btn, keys)
   local x, y = mx, my
   if y < S then                                                      -- the tabs
     local i = x // (4 * S) + 1
-    if i <= 4 and x % (4 * S) < 3 * S then
-      if i <= 3 then set_tab(({"tile", "spr", "anim"})[i])
+    if i <= 5 and x % (4 * S) < #tab_name(i) * S then
+      if i <= 4 then set_tab(({"tile", "spr", "anim", "map"})[i])
       elseif keys_page then set_tab(tab)                             -- (the keys tab clicked again: back)
       else show_keys() end
     end
   elseif keys_page then                                              -- a page of the keys: the next one, the one before
     keys_turn(btn == 1 and 1 or -1)
+  elseif tab == "map" then
+    mp.click(btn, keys, x, y)
   elseif in_canvas(x, y) then
     canvas_press(btn, keys)
   elseif x >= 192 and y >= 16 and y < 144 then                       -- the sheet
@@ -1141,6 +1833,12 @@ end
 local function wheel_turned(w)
   if keys_page then
     keys_turn(-w)
+  elseif tab == "map" then
+    if mx >= 192 and my >= 16 and my < 144 then
+      scroll_sheet(-w)
+    elseif mp.in_view(mx, my) then
+      mp.scroll(0, -2 * w)
+    end
   elseif mx >= 192 and my >= 16 and my < 144 then
     scroll_sheet(-w)
   elseif tab == "anim" and my >= 160 and my < 192 then
@@ -1156,12 +1854,14 @@ end
 local function hover()
   local x, y = mx, my
   if keys_page then
-    return key_pages > 1 and string.format("PAGE %d/%d PGUP PGDN", keys_page, key_pages) or "F4 OR ESC: BACK"
+    return key_pages > 1 and string.format("PAGE %d/%d PGUP PGDN", keys_page, key_pages) or "F5 OR ESC: BACK"
+  elseif tab == "map" then
+    return mp.hover(x, y)
   elseif in_canvas(x, y) then
     local px, py = canvas_xy()
     return string.format("X%02d Y%02d C%03d", px, py, pix[py * S + px + 1])
   elseif x >= 192 and y >= 16 and y < 144 then
-    return string.format("%s %03d", tab == "tile" and "TILE" or "SPRITE", (top[kind()] + (y - 16) // S) * SHEETC + (x - 192) // S)
+    return string.format("%s %03d", kind() == "tile" and "TILE" or "SPRITE", (top[kind()] + (y - 16) // S) * SHEETC + (x - 192) // S)
   elseif group_at(x, y) then
     return string.format("%03d OF GROUP %03d-%03d", group_at(x, y), item() - item() % 4, item() - item() % 4 + 3)
   elseif tab ~= "anim" and x < 128 and y >= 160 and y < 224 then
@@ -1176,7 +1876,7 @@ local function hover()
 end
 
 local function draw_status()
-  local s = millis() < msg_until and msg or hover()
+  local s = input and input.label .. input.text .. "_" or millis() < msg_until and msg or hover()
   if s ~= shown_status then
     shown_status = s
     say(0, 224, s, 320 // S)
@@ -1225,6 +1925,14 @@ start = function(name, size, exists, font_tiles)
   tiledef(T_BOX0, box(GREY, 0))
   tiledef(T_BOX1, box(WHITE, YELLOW))
   tiledef(T_CHECK, checker())
+  tiledef(T_OUT, solid(DARK))
+  tiledef(T_GRID, grid_tile())
+  tiledef(T_FRAMEB, box(RED, 0))
+  tiledef(T_DIRTY, solid(RED))
+  -- the map is the graphics file's: opened again when the map tab is
+  map, map_dirty, lay, vx, vy, mapB, mflip = nil, false, 1, 0, 0, 0, 0
+  map_undo, map_redo, map_over, mstroke, mpending, input, ask = {}, {}, {}, nil, nil, nil, nil
+  if tab == "map" then mp.ensure() end
   local cw = 128 // S
   for cy = 0, 64 // S - 1 do                 -- the palette: 16 x 16 swatches of 8 x 4 pixels
     for cx = 0, cw - 1 do
@@ -1264,7 +1972,7 @@ while not quit do
   local x, y, left, right, middle, wheel = mouse()
   if x ~= mx or y ~= my then
     mx, my = x, y
-    stroke_move()
+    if tab == "map" then mp.stroke_move() else stroke_move() end
   end
   parallax(4, 0, 0, 320 - mx, 240 - my)   -- the pointer's tile (at 320, 240 on its map) at mx, my
   local keyclick
@@ -1280,15 +1988,21 @@ while not quit do
   end
   if quit then break end
   for b = 1, 2 do
-    if click(b == 1 and "left" or "right") and not ask then press(b, false) end
-    if stroke and stroke.btn == b and not (b == 1 and left or b == 2 and right) then stroke_end() end
+    if click(b == 1 and "left" or "right") and not ask and not input then press(b, false) end
+    local held = b == 1 and left or b == 2 and right
+    if stroke and stroke.btn == b and not held then stroke_end() end
+    if mstroke and mstroke.btn == b and not held then mp.stroke_end() end
   end
-  if click("middle") and in_canvas(mx, my) and not keys_page then
-    local px, py = canvas_xy()
-    A = pix[py * S + px + 1]
-    draw_colours()
+  if click("middle") and not keys_page then
+    if tab == "map" then
+      if mp.in_view(mx, my) then mp.pick() end
+    elseif in_canvas(mx, my) then
+      local px, py = canvas_xy()
+      A = pix[py * S + px + 1]
+      draw_colours()
+    end
   end
   if wheel ~= 0 then wheel_turned(wheel) end
   draw_status()
 end
-print("Left the editor" .. (dirty and " without saving." or "."))
+print("Left the editor" .. ((dirty or map_dirty) and " without saving." or "."))

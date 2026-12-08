@@ -726,7 +726,7 @@ static void devkit(void)
         if (r == TL_EXIT_EDIT) {
             run_editor(env.edit_name);
             if (tl_env_load(&env, env.edit_name) < 0)
-                env.length = 0;
+                env.path[0] = env.name[0] = 0;   /* (no program) */
             tg_console_puts(&env.con, "\n");
         } else {
 #ifdef DEVKIT_BOARD
