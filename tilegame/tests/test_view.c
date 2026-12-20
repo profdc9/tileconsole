@@ -209,6 +209,24 @@ static void test_sprites(void)
 
 /* ---- the picture ---- */
 
+/* The flag pole at the end of the level: with the camera at the end, the goal column is at 1840 - 1600 = 240 on the screen. */
+static void test_flag_pole(void)
+{
+    fresh();
+    game.camera_x = LEVEL_W * TILE - 320;
+    view_draw(&view, &game);
+    const int x = game.level.goal_x * TILE - game.camera_x;
+    uint8_t idx[TG_WIDTH];
+    tg_render_line_indices(&view.g, 100, idx);                    /* the pole: light on the left, dark on the right */
+    CHECK(idx[x + 7] == (PAL_TILES << 4 | 13) && idx[x + 8] == (PAL_TILES << 4 | 11) && idx[x + 6] == 0 && idx[x + 9] == 0);
+    tg_render_line_indices(&view.g, 2 * TILE + 7, idx);           /* the pennant's widest row, to the left of the pole */
+    CHECK(idx[x] == (PAL_TILES << 4 | 15) && idx[x + 6] == (PAL_TILES << 4 | 15) && idx[x + 7] == (PAL_TILES << 4 | 13));
+    tg_render_line_indices(&view.g, TILE + 5, idx);               /* the gold ball on the top */
+    CHECK(idx[x + 5] == (PAL_TILES << 4 | 14) && idx[x + 10] == (PAL_TILES << 4 | 14) && idx[x + 4] == 0);
+    tg_render_line_indices(&view.g, TILE, idx);                   /* and nothing above it */
+    CHECK(idx[x + 7] == 0 && idx[x + 8] == 0);
+}
+
 static bool solid_at_px(const game_t *g, int px, int py) { return tile_is_solid(level_tile(&g->level, px >> 4, py >> 4)); }
 
 static plat_buttons_t bot(const game_t *g)
@@ -286,6 +304,7 @@ int main(void)
     test_double_buffering();
     test_hud();
     test_sprites();
+    test_flag_pole();
     test_whole_run_picture();
     printf("all %d checks passed\n", checks);
     return 0;

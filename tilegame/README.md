@@ -31,6 +31,9 @@ coins, stomp the walking enemies and avoid the pits; three lives.
 - `make platformer` builds the desktop version; `make check` also runs the game tests, which include a bot that has to be able
   to finish the level. For the board: `cmake -S board ...` builds the `platformer` target (add `-DPLAT_USB_KEYBOARD=ON` for the
   keyboard, which takes the USB port and so the serial console).
+- `lua/examples/platform.lua` is the same game as a Lua program for the development kit (copy it to the card, then `LOAD platform` and
+  `RUN`), with the same level, rules, art and sounds, written with the Lua game functions. `make check` plays it with the same bot, and
+  it has to end in the same frame, at the same place, as the C game (`lua/README.md`, "A whole game").
 
 ## Gamepads and mice
 

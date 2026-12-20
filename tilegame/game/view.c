@@ -111,6 +111,34 @@ static void draw_block(px_t px)
     rect(px, 5, 5, 6, 6, 12);
 }
 
+/* The flag pole: two pixels wide down the middle of the tile, light on the left and dark on the right. */
+static void draw_pole(px_t px)
+{
+    memset(px, 0, sizeof(px_t));
+    rect(px, 7, 0, 1, 16, 13);
+    rect(px, 8, 0, 1, 16, 11);
+}
+
+static void draw_pole_top(px_t px)
+{
+    memset(px, 0, sizeof(px_t));
+    rect(px, 7, 8, 1, 8, 13);        /* the pole, under ... */
+    rect(px, 8, 8, 1, 8, 11);
+    rect(px, 6, 2, 4, 1, 14);        /* ... a gold ball */
+    rect(px, 5, 3, 6, 4, 14);
+    rect(px, 6, 7, 4, 1, 14);
+    rect(px, 6, 3, 1, 2, 13);        /* with a glint */
+}
+
+static void draw_flag(px_t px)
+{
+    draw_pole(px);
+    for (int y = 1; y < 14; y++) {   /* a pennant flying to the left, the way the player comes from */
+        const int w = y <= 7 ? y : 14 - y;
+        rect(px, 7 - w, y, w, 1, 15);
+    }
+}
+
 /* ---- the sprites ---- */
 
 static void draw_player(px_t px, int frame)
@@ -263,7 +291,7 @@ void view_init(view_t *v)
     SUBPAL(PAL_TILES, 4, 110, 70, 40);  SUBPAL(PAL_TILES, 5, 150, 100, 60); SUBPAL(PAL_TILES, 6, 185, 135, 85);
     SUBPAL(PAL_TILES, 7, 150, 60, 40);  SUBPAL(PAL_TILES, 8, 190, 90, 60); SUBPAL(PAL_TILES, 9, 220, 130, 90);
     SUBPAL(PAL_TILES, 10, 90, 60, 50);  SUBPAL(PAL_TILES, 11, 90, 90, 130); SUBPAL(PAL_TILES, 12, 140, 140, 190);
-    SUBPAL(PAL_TILES, 13, 200, 200, 240);
+    SUBPAL(PAL_TILES, 13, 200, 200, 240); SUBPAL(PAL_TILES, 14, 255, 210, 40); SUBPAL(PAL_TILES, 15, 220, 40, 40);
     SUBPAL(PAL_PLAYER, 1, 40, 20, 60);   SUBPAL(PAL_PLAYER, 2, 240, 140, 40);  SUBPAL(PAL_PLAYER, 3, 200, 90, 30);
     SUBPAL(PAL_PLAYER, 4, 255, 255, 255); SUBPAL(PAL_PLAYER, 5, 20, 20, 40);   SUBPAL(PAL_PLAYER, 6, 80, 50, 140);
     SUBPAL(PAL_ENEMY, 1, 50, 10, 30);    SUBPAL(PAL_ENEMY, 2, 190, 40, 90);    SUBPAL(PAL_ENEMY, 3, 230, 90, 130);
@@ -279,6 +307,9 @@ void view_init(view_t *v)
     draw_dirt(px, 3); pack(v->main_tiles + T_DIRT * 128, px);
     draw_brick(px);   pack(v->main_tiles + T_BRICK * 128, px);
     draw_block(px);   pack(v->main_tiles + T_BLOCK * 128, px);
+    draw_pole_top(px); pack(v->main_tiles + T_POLE_TOP * 128, px);
+    draw_flag(px);    pack(v->main_tiles + T_FLAG * 128, px);
+    draw_pole(px);    pack(v->main_tiles + T_POLE * 128, px);
 
     /* The sprites. */
     for (int f = SPR_PLAYER_IDLE; f <= SPR_PLAYER_JUMP; f++) {

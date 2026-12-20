@@ -244,6 +244,29 @@ A mistake (an actor that is not there, a number out of range, a map that was not
 
 `examples/layers.lua` uses all four layers.
 
+### A whole game: platform.lua
+
+`examples/platform.lua` is a small platformer, and the Lua twin of the C one in `../game` (`../README.md`, "The platformer"): run and jump
+to the flag at the end of the level, collect the coins, stomp the walkers and keep out of the pits; three lives. Copy it to the card, then `LOAD platform`
+and `RUN`. The arrows (the D-pad) move; Z (the pad's right face button, `"b"`) jumps, higher while it is held; X (the lower one, `"a"`)
+runs; Enter (Start) plays again after the end; Escape (Select) leaves.
+
+It is the same game, with the same level, rules, art and sounds, made the way a program makes them here, so the two can be read side by side:
+
+- **Art drawn in code.** The pictures are the C game's, drawn with the same numbers into strings for `tiledef` and `sprdef`. The hills and
+  clouds are one 512 × 240 picture cut into tiles, with each tile that comes again made once.
+- **Three layers.** The hills wrap and move at half speed (`parallax(1, 0.5, 0)`); the level is the solid layer, 120 × 15 tiles of 16; the
+  line at the top stays put (`parallax(3, 0, 0)`). The actors are between the level and that line (`actorlayer`).
+- **Actors.** The player, the walkers and the coins are actors: `actormove` stops them at walls and floors, and `actorhit` finds the coins
+  and the stomps.
+- **The same movement, exactly.** The speeds are the C game's, in 256ths of a pixel. Lua's floats and the actors' positions hold those
+  exactly, so the Lua game moves as the C one does, to the 256th of a pixel. `make check` plays both with the same bots (the C game's
+  test bot, late jumps for coyote time, random buttons), and each run has to end in the same frame, at the same place, with the same score.
+- **Sound.** The effects are notes and slides on voices 1 to 5; the tune is two MML tracks (`music`) on voices 15 and 16.
+
+Everything the game knows is in the global `game`, so after the program ends `game.score`, `game.p.vx` and the rest can be looked at from
+the prompt.
+
 ## The sprite, tile and map editor
 
 `draw.lua` draws the tiles, sprites, palette, tile flags and animation tables of a graphics file (what `loadgfx` reads and `savegfx` writes),

@@ -1991,6 +1991,131 @@ static void test_game_example_layers(void)
     CHECK(image[0][0] == '6' && image[14][319] == '6' && image[15][100] == '7');   /* the panel, where it always is */
 }
 
+/* examples/platform.lua, the C platformer made again in Lua, played through btn and pressed by a bot (which reads the global `game`):
+ *   "jump"    the C game's test bot (tests/test_game.c): runs right, and jumps the walls, the gaps and the walkers;
+ *   "walk"    only holds right;
+ *   "late"    is "jump", but runs off the edges and jumps `n` frames after (coyote time);
+ *   "random"  buttons at random (from the seed n), each held for 1 to 24 frames, mostly right; Start too, so it plays on after a game over;
+ *   "left"    only holds left.
+ * At the end of the game (but for "random"), or once it has made `stop` frames' buttons (if stop is not -1), the bot holds Select, which ends the
+ * program, and the program prints where the game was (its state, the frame ...), with a checksum of where it was before every frame. */
+static const char platform_bot[] =
+    "local BOT, STOP, N = \"%s\", %d, %d\n"
+    "local CODE = {playing = 0, dying = 1, gameover = 2, win = 3}\n"
+    "local bot_at, now, before, made, sum, air, seed, hold, cur = nil, {}, {}, 0, 0, 0, N, 0, {}\n"
+    "local function solid(x, y)\n"
+    "  if x < 0 or x >= 1920 then return true end\n"
+    "  local was = layer(2)\n"
+    "  local f = tileflag(x, y)\n"
+    "  layer(was)\n"
+    "  return f & 1 ~= 0\n"
+    "end\n"
+    "local function think()\n"
+    "  if frames() == bot_at then return end\n"
+    "  bot_at = frames()\n"
+    "  before, now = now, {}\n"
+    "  local g = game\n"
+    "  local x, y = math.tointeger(actorx(g.p.a) * 256), math.tointeger(actory(g.p.a) * 256)\n"
+    "  if (STOP >= 0 and made >= STOP) or (BOT ~= \"random\" and (g.state == \"win\" or g.state == \"gameover\")) then\n"
+    "    ended = ended or string.format(\"%%s %%d: coins %%d score %%d lives %%d x %%d y %%d cam %%d sum %%08x\", g.state, g.frame, g.coins,\n"
+    "                                   g.score, g.lives, x, y, camx(), sum)\n"
+    "    now.select = true\n"
+    "    return\n"
+    "  end\n"
+    "  made = made + 1\n"
+    "  sum = (sum * 31 + x + y * 7 + g.score * 13 + g.lives * 17 + CODE[g.state] * 19 + (g.p.on_ground and 23 or 0)) & 0xFFFFFFFF\n"
+    "  if BOT == \"random\" then\n"
+    "    if hold == 0 then\n"
+    "      seed = (seed * 1103515245 + 12345) & 0xFFFFFFFF\n"
+    "      local r = seed >> 16\n"
+    "      cur = {left = r %% 8 == 0, right = r %% 8 >= 2, b = (r >> 3) & 1 == 1, a = (r >> 4) & 1 == 1, start = (r >> 5) & 1 == 1}\n"
+    "      seed = (seed * 1103515245 + 12345) & 0xFFFFFFFF\n"
+    "      hold = 1 + (seed >> 16) %% 24\n"
+    "    end\n"
+    "    hold = hold - 1\n"
+    "    for k, v in pairs(cur) do now[k] = v end\n"
+    "    return\n"
+    "  end\n"
+    "  if BOT == \"left\" then now.left = true return end\n"
+    "  now.right = true\n"
+    "  if BOT == \"walk\" then return end\n"
+    "  now.a = true\n"
+    "  local p = g.p\n"
+    "  local l, t = actorx(p.a) // 1 + p.ox, actory(p.a) // 1 + p.oy\n"
+    "  local front, bottom = l + p.w, t + p.h\n"
+    "  local wall = solid(front + 3, bottom - 4) or solid(front + 3, t + 2)\n"
+    "  local edge = not solid(front + 1, bottom + 2) and not solid(front - 6, bottom + 2)\n"
+    "  local enemy = false\n"
+    "  for _, e in ipairs(g.enemies) do\n"
+    "    local ex, ey = actorx(e.a) // 1 + e.ox, actory(e.a) // 1 + e.oy\n"
+    "    if e.alive and ex > front and ex - front < 34 and ey - t < 16 and t - ey < 16 then enemy = true end\n"
+    "  end\n"
+    "  air = p.on_ground and 0 or air + 1\n"
+    "  if BOT == \"late\" then\n"
+    "    if (p.on_ground and (wall or enemy)) or air == N then now.b = true\n"
+    "    elseif not p.on_ground and p.vy < 0 then now.b = true end\n"
+    "    return\n"
+    "  end\n"
+    "  if p.on_ground and (wall or edge or enemy) then now.b = true\n"
+    "  elseif not p.on_ground and p.vy < 0 then now.b = true end\n"
+    "end\n"
+    "function btn(player, b) think() return now[b] or false end\n"
+    "function pressed(player, b) think() return (now[b] and not before[b]) or false end\n";
+
+static void shot(const char *name);
+
+static void run_platform(const char *bot, int stop, int n_arg, const char *shot_name)
+{
+    static char text[65536];
+    const int n = snprintf(text, sizeof text, platform_bot, bot, stop, n_arg);
+    snprintf(text + n, sizeof text - (size_t)n, "%s\nprint(ended)\n", read_example("platform.lua"));
+    seed_count = 0;
+    run_program(text);
+    CHECK(printed("Ready.") && !shows("Error"));
+    if (shot_name)
+        shot(shot_name);
+}
+
+/* The Lua game's rules are the C game's, to the 256th of a pixel, so with the same buttons it goes as the C game does: the lines are the ones the C
+ * game gives with the same bots (test_game.c, test_same_lines_as_lua, checks them there): the state, the frame, the coins, the score, the lives,
+ * where the player is (in 256ths of a pixel), the camera, and the checksum of where the player was, whether on the ground, the score, the lives
+ * and the state before every frame. */
+static void test_game_example_platform(void)
+{
+    run_platform("jump", -1, 0, "platform_win");
+    CHECK(printed("win 884: coins 19 score 1390 lives 3 x 467976 y 45056 cam 1600 sum 261aca78"));
+    CHECK(pixels('Y') > 200 && pixels(252) > 200);                    /* YOU WIN! in yellow, the score and PRESS START in white */
+    CHECK(image[100][247] == 'm' && image[100][248] == 'k' && image[100][246] != 'm');   /* the flag pole, at 1840 - 1600: light, dark */
+    CHECK(image[39][240] == 'P' && image[39][246] == 'P' && image[39][247] == 'm');      /* the flag, to the left of it */
+    CHECK(image[21][245] == 'O' && image[21][250] == 'O' && image[16][247] != 'm');      /* the gold ball on the top, and nothing above */
+    run_platform("walk", -1, 0, "platform_over");                     /* right only: the first walker takes all three lives */
+    CHECK(printed("gameover 702: coins 0 score 0 lives 0 x 59992 y 170696 cam 82 sum 94e426ad"));
+    CHECK(pixels('Y') > 200);                                          /* GAME OVER */
+    run_platform("jump", 300, 0, "platform_300");                     /* in the air over the stairs, after a coin and a walker */
+    CHECK(printed("playing 300: coins 3 score 130 lives 3 x 163806 y 14728 cam 487 sum 6cc7fde9"));
+    CHECK(pixels('Y') == 0);
+    run_platform("late", -1, 4, NULL);                                /* 4 frames after running off an edge a jump still works ... */
+    CHECK(printed("win 884: coins 14 score 1240 lives 3 x 468600 y 45056 cam 1600 sum f3116750"));
+    run_platform("late", -1, 5, NULL);                                /* ... 5 is too late (a coyote time of 5 or 7 frames fails one of these) */
+    CHECK(printed("gameover 822: coins 0 score 300 lives 0 x 111500 y 192544 cam 283 sum c6d5d9c3"));
+    run_platform("random", 4000, 1, NULL);                            /* (it played on after a game over) */
+    CHECK(printed("playing 94: coins 1 score 10 lives 3 x 49282 y 45056 cam 40 sum 44eff1b1"));
+    run_platform("random", 4000, 2, NULL);                            /* (with a stomp that is only just one) */
+    CHECK(printed("playing 1168: coins 5 score 150 lives 2 x 140156 y 36864 cam 395 sum 7f15267d"));
+    run_platform("left", 100, 0, NULL);                               /* the left end of the level is a wall: the box stops at 0 */
+    CHECK(printed("playing 100: coins 0 score 0 lives 3 x -768 y 45056 cam 0 sum 1e80294f"));
+    /* the first picture */
+    run_platform("jump", 0, 0, "platform_start");
+    CHECK(printed("playing 0: coins 0 score 0 lives 3 x 8192 y 45056 cam 0 sum 00000000") && presents == 1);
+    CHECK(image[184][40] == 'o' && image[182][42] == 'q');            /* the player at 32, 176: its body, and its eye's white */
+    CHECK(image[186][295] == 'u');                                     /* the first walker, a fraction of a pixel to the left of 288 */
+    CHECK(image[168][136] == 'H' && image[166][136] == 'J');          /* the first coin, at tile 8, 10 */
+    CHECK(image[193][10] == 'c' && image[200][10] != 'c');            /* the grass's light top, and the dirt under it */
+    CHECK(image[20][300] == 0 && image[170][0] == 'K' && image[191][0] == 'L');   /* the sky (the backdrop), the far hills, the near ones */
+    CHECK(image[8][14 * 16 + 8] == 'H' && image[8][18 * 16 + 8] == 'o');   /* the coin and the player on the line at the top */
+    CHECK(pixels('Y') == 0 && pixels(252) > 100);                     /* the score in white, no message */
+}
+
 /* ---- sound ---- */
 
 static uint32_t tone_inc_of(uint32_t hz_q8) { return (uint32_t)(((uint64_t)hz_q8 << 24) / PLAT_AUDIO_RATE); }
@@ -2833,6 +2958,7 @@ static void test_game(void)
     test_game_follow();
     test_game_layers();
     test_game_example_layers();
+    test_game_example_platform();
     test_file_functions();
     test_tile_flags_program();
 }

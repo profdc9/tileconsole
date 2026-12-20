@@ -381,6 +381,11 @@ static void test_level_sanity(void)
     for (int y = 0; y < GROUND_ROW; y++)
         open += !tile_is_solid(lv->tile[y][lv->goal_x]);
     CHECK(open == GROUND_ROW);
+    /* The flag pole is there, standing on the ground, and stops nothing. */
+    CHECK(lv->tile[1][lv->goal_x] == T_POLE_TOP && lv->tile[2][lv->goal_x] == T_FLAG && lv->tile[GROUND_ROW][lv->goal_x] == T_GRASS);
+    for (int y = 3; y < GROUND_ROW; y++)
+        CHECK(lv->tile[y][lv->goal_x] == T_POLE);
+    CHECK(!tile_is_solid(T_POLE_TOP) && !tile_is_solid(T_FLAG) && !tile_is_solid(T_POLE) && tile_is_solid(T_BLOCK));
     /* Standing still, the level does nothing wrong: the player is still there and alive after a while. */
     run_frames(&g, 0, 300);
     CHECK(g.state == GS_PLAYING || g.state == GS_DYING);
@@ -388,23 +393,31 @@ static void test_level_sanity(void)
 
 static bool solid_at_px(const game_t *g, int px, int py) { return tile_is_solid(level_tile(&g->level, px >> 4, py >> 4)); }
 
-/* A simple player: run right, jump walls, gaps and enemies, and hold the jump while rising. */
-static plat_buttons_t bot(const game_t *g)
+/* What is just ahead of the player: a wall, the edge of the ground, a walker. */
+static void look_ahead(const game_t *g, bool *wall, bool *edge, bool *enemy_ahead)
 {
-    plat_buttons_t held = PLAT_BTN_RIGHT | GAME_BTN_RUN;
     const body_t *b = &g->p.b;
     const int front = body_left(b) + b->w, top = body_top(b), bottom = top + b->h;
-    const bool wall = solid_at_px(g, front + 3, bottom - 4) || solid_at_px(g, front + 3, top + 2);
-    const bool edge = !solid_at_px(g, front + 1, bottom + 2) && !solid_at_px(g, front - 6, bottom + 2);
-    bool enemy_ahead = false;
+    *wall = solid_at_px(g, front + 3, bottom - 4) || solid_at_px(g, front + 3, top + 2);
+    *edge = !solid_at_px(g, front + 1, bottom + 2) && !solid_at_px(g, front - 6, bottom + 2);
+    *enemy_ahead = false;
     for (int i = 0; i < g->level.nenemies; i++) {
         const enemy_t *e = &g->enemy[i];
         if (!e->alive)
             continue;
         const int ex = body_left(&e->b), ey = body_top(&e->b);
         if (ex > front && ex - front < 34 && ey - top < 16 && top - ey < 16)
-            enemy_ahead = true;
+            *enemy_ahead = true;
     }
+}
+
+/* A simple player: run right, jump walls, gaps and enemies, and hold the jump while rising. */
+static plat_buttons_t bot(const game_t *g)
+{
+    plat_buttons_t held = PLAT_BTN_RIGHT | GAME_BTN_RUN;
+    const body_t *b = &g->p.b;
+    bool wall, edge, enemy_ahead;
+    look_ahead(g, &wall, &edge, &enemy_ahead);
     if (b->on_ground && (wall || edge || enemy_ahead))
         held |= GAME_BTN_JUMP;
     else if (!b->on_ground && b->vy < 0)
@@ -430,6 +443,85 @@ static void test_bot_finishes_the_level(void)
     CHECK(frames < 4500);                                             /* 75 seconds: a level that can be finished briskly */
     printf("  the bot finished in %d frames (%d seconds) with %d lives left, %d of %d coins, score %d\n", frames, frames / 60, g.lives,
            g.coins, g.level.ncoins, g.score);
+}
+
+/* ---- the same game in Lua ---- */
+
+/*
+ * lua/examples/platform.lua is this game made again in Lua. test_lua plays it with these bots and checks that it ends with the lines this C game
+ * gives (test_game_example_platform), so the lines here and there must be the same. "jump" is bot(); "walk" only holds right; "late" is bot(), but
+ * runs off the edges and jumps n frames after; "random" holds buttons at random from the seed n, each for 1 to 24 frames, mostly right, and Start
+ * too, so it plays on after a game over; "left" only holds left. A game ends at a win or a game over (but for "random"), or after `stop` frames
+ * (if stop is not -1). The line is the state, the frame, the coins, the score, the lives, where the player is (in 256ths of a pixel), the camera,
+ * and a checksum of where the player was, whether on the ground, the score, the lives and the state before every frame.
+ */
+static const char *play_as_lua(const char *mode, int stop, int n)
+{
+    static const char *const names[] = {"playing", "dying", "gameover", "win"};
+    static char line[128];
+    game_t g;
+    game_init(&g);
+    const bool at_random = !strcmp(mode, "random");
+    plat_buttons_t prev = 0, cur = 0;
+    uint32_t seed = (uint32_t)n, sum = 0;
+    int made = 0, hold = 0, air = 0;
+    while (!(stop >= 0 && made >= stop) && (at_random || (g.state != GS_WIN && g.state != GS_GAMEOVER))) {
+        sum = sum * 31u + (uint32_t)g.p.b.x + (uint32_t)g.p.b.y * 7u + (uint32_t)g.score * 13u + (uint32_t)g.lives * 17u + (uint32_t)g.state * 19u +
+              (uint32_t)g.p.b.on_ground * 23u;
+        plat_buttons_t held;
+        if (at_random) {
+            if (hold == 0) {
+                seed = seed * 1103515245u + 12345u;
+                const unsigned r = seed >> 16;
+                cur = (r % 8 == 0 ? PLAT_BTN_LEFT : r % 8 >= 2 ? PLAT_BTN_RIGHT : 0) | ((r >> 3) & 1 ? GAME_BTN_JUMP : 0) |
+                      ((r >> 4) & 1 ? GAME_BTN_RUN : 0) | ((r >> 5) & 1 ? PLAT_BTN_START : 0);
+                seed = seed * 1103515245u + 12345u;
+                hold = 1 + (int)((seed >> 16) % 24);
+            }
+            hold--;
+            held = cur;
+        } else if (!strcmp(mode, "left")) {
+            held = PLAT_BTN_LEFT;
+        } else if (!strcmp(mode, "walk")) {
+            held = PLAT_BTN_RIGHT;
+        } else if (!strcmp(mode, "late")) {
+            const body_t *b = &g.p.b;
+            bool wall, edge, enemy_ahead;
+            look_ahead(&g, &wall, &edge, &enemy_ahead);
+            air = b->on_ground ? 0 : air + 1;
+            held = PLAT_BTN_RIGHT | GAME_BTN_RUN;
+            if ((b->on_ground && (wall || enemy_ahead)) || air == n || (!b->on_ground && b->vy < 0))
+                held |= GAME_BTN_JUMP;
+        } else {
+            held = bot(&g);
+        }
+        game_update(&g, held, held & (plat_buttons_t)~prev);
+        prev = held;
+        made++;
+    }
+    snprintf(line, sizeof line, "%s %d: coins %d score %d lives %d x %d y %d cam %d sum %08x", names[g.state], (int)g.frame, g.coins, g.score,
+             g.lives, (int)g.p.b.x, (int)g.p.b.y, g.camera_x, (unsigned)sum);
+    return line;
+}
+
+static void same_line(const char *got, const char *want)
+{
+    if (strcmp(got, want))
+        printf("  got  %s\n  want %s\n", got, want);
+    CHECK(!strcmp(got, want));
+}
+
+static void test_same_lines_as_lua(void)
+{
+    same_line(play_as_lua("jump", -1, 0), "win 884: coins 19 score 1390 lives 3 x 467976 y 45056 cam 1600 sum 261aca78");
+    same_line(play_as_lua("walk", -1, 0), "gameover 702: coins 0 score 0 lives 0 x 59992 y 170696 cam 82 sum 94e426ad");
+    same_line(play_as_lua("jump", 300, 0), "playing 300: coins 3 score 130 lives 3 x 163806 y 14728 cam 487 sum 6cc7fde9");
+    same_line(play_as_lua("late", -1, 4), "win 884: coins 14 score 1240 lives 3 x 468600 y 45056 cam 1600 sum f3116750");
+    same_line(play_as_lua("late", -1, 5), "gameover 822: coins 0 score 300 lives 0 x 111500 y 192544 cam 283 sum c6d5d9c3");
+    same_line(play_as_lua("random", 4000, 1), "playing 94: coins 1 score 10 lives 3 x 49282 y 45056 cam 40 sum 44eff1b1");
+    same_line(play_as_lua("random", 4000, 2), "playing 1168: coins 5 score 150 lives 2 x 140156 y 36864 cam 395 sum 7f15267d");
+    same_line(play_as_lua("left", 100, 0), "playing 100: coins 0 score 0 lives 3 x -768 y 45056 cam 0 sum 1e80294f");
+    same_line(play_as_lua("jump", 0, 0), "playing 0: coins 0 score 0 lives 3 x 8192 y 45056 cam 0 sum 00000000");
 }
 
 
@@ -563,6 +655,7 @@ int main(void)
     test_goal_and_camera();
     test_level_sanity();
     test_bot_finishes_the_level();
+    test_same_lines_as_lua();
     test_every_platform_can_be_reached();
     test_determinism();
     printf("all %d checks passed\n", checks);

@@ -92,6 +92,10 @@ void level_build(level_t *lv)
         tower(lv, 106 + i, i + 1);
     coins(lv, 108, 111, 5);
     lv->goal_x = 115;
+    lv->tile[1][lv->goal_x] = T_POLE_TOP;   /* the flag pole stands on the ground in the goal column; touching it wins */
+    lv->tile[2][lv->goal_x] = T_FLAG;
+    for (int y = 3; y < GROUND_ROW; y++)
+        lv->tile[y][lv->goal_x] = T_POLE;
 
     lv->start_x = 2;
     lv->start_y = GROUND_ROW;

@@ -12,7 +12,8 @@
 #define MAX_COINS 48
 #define MAX_ENEMIES 12
 
-enum { T_EMPTY = 0, T_GRASS, T_DIRT, T_BRICK, T_BLOCK, T_COUNT };
+/* The tiles: the solid ones (ground and walls), then the flag pole's, which stop nothing. */
+enum { T_EMPTY = 0, T_GRASS, T_DIRT, T_BRICK, T_BLOCK, T_POLE_TOP, T_FLAG, T_POLE, T_COUNT };
 
 typedef struct {
     uint8_t tile[LEVEL_H][LEVEL_W];
@@ -25,7 +26,7 @@ typedef struct {
 
 void level_build(level_t *lv);
 
-static inline bool tile_is_solid(uint8_t t) { return t >= T_GRASS && t < T_COUNT; }
+static inline bool tile_is_solid(uint8_t t) { return t >= T_GRASS && t <= T_BLOCK; }
 
 /* The tile at tile coordinates. The edges of the level are walls; above and below it is open (so a pit can be fallen into). */
 static inline uint8_t level_tile(const level_t *lv, int tx, int ty)
