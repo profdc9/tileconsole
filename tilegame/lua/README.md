@@ -267,6 +267,34 @@ It is the same game, with the same level, rules, art and sounds, made the way a 
 Everything the game knows is in the global `game`, so after the program ends `game.score`, `game.p.vx` and the rest can be looked at from
 the prompt.
 
+### The same game from files: platgfx.lua
+
+`examples/platgfx.lua` is the same game with its pictures and its level in two files, so the program is only the rules, the sounds and
+the line at the top:
+
+- `platform.tgf`: the palette, the tiles and their flags, the sprites and the coin's animation tables (what `loadgfx` reads);
+- `platform.map`: layer 1, the hills and clouds (it wraps), and layer 2, the level (what `loadmap` reads).
+
+Copy the three files to the card, then `LOAD platgfx` and `RUN`. Both files open in the sprite, tile and map editor: `RUN draw`, open
+`PLATFORM.TGF`, and its map tab has `PLATFORM.MAP`. The program finds what it needs in the level by the tiles' flags, so tiles can be
+redrawn, moved and added, and the level changed or made longer:
+
+| flag (draw's key) | the tile is |
+|---|---|
+| 1 (`1`) | solid: the ground, the bricks, the blocks |
+| 8 (`4`) | a coin: the tile is taken off the map and a turning coin put there. It is also the coin on the line at the top |
+| 16 (`5`) | where a walker starts (the tile is taken off the map) |
+| 32 (`6`) | where the player starts (the tile is taken off the map). It is also the picture of the lives on the line at the top |
+| 64 (`7`) | the goal: touching its column wins (the flag pole) |
+
+The sprites go by their numbers (1 to 4 the player, 5 to 8 the coin turning, 9 to 11 the walker), and so do the animation tables (1 to
+4). The yellow letters of GAME OVER and YOU WIN! are copies of the white ones, which the program makes in working tiles: files never hold
+those. The two files were made from `platform.lua`'s own drawing and level, so the two programs play and look the same: the test plays
+both with the same bots, and also opens the graphics in the editor, saves them and plays again with what it saved.
+
+It is a cartridge as it is: copy `platgfx.lua` to `main.lua`, make the archive with `zip -0 platform.zip main.lua platform.tgf platform.map`,
+and `RUN platform.zip`.
+
 ## The sprite, tile and map editor
 
 `draw.lua` draws the tiles, sprites, palette, tile flags and animation tables of a graphics file (what `loadgfx` reads and `savegfx` writes),

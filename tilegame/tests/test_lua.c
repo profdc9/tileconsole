@@ -2064,34 +2064,69 @@ static const char platform_bot[] =
 
 static void shot(const char *name);
 
-static void run_platform(const char *bot, int stop, int n_arg, const char *shot_name)
+/* lua/examples/platform.tgf and platform.map, platgfx.lua's pictures and level */
+static uint8_t platform_tgf[100000], platform_map[16384];   /* (room for a file the editor saved, with all 256 tiles) */
+static size_t platform_tgf_len, platform_map_len;
+
+static size_t example_data(const char *name, uint8_t *out, size_t cap)
+{
+    char path[64];
+    snprintf(path, sizeof path, "lua/examples/%s", name);
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL);
+    size_t n = 0;
+    if (f) {
+        n = fread(out, 1, cap, f);
+        fclose(f);
+    }
+    CHECK(n > 1000 && n < cap);
+    return n;
+}
+
+static const char *platform_program;   /* the example played: platform.lua, or platgfx.lua (with its two files on the card) */
+
+/* A game of the example with a bot: `before` runs first (after the bot's code), `after` when the program has ended */
+static void play_platform(const char *bot, int stop, int n_arg, const char *before, const char *after)
 {
     static char text[65536];
     const int n = snprintf(text, sizeof text, platform_bot, bot, stop, n_arg);
-    snprintf(text + n, sizeof text - (size_t)n, "%s\nprint(ended)\n", read_example("platform.lua"));
+    snprintf(text + n, sizeof text - (size_t)n, "%s\n%s\nprint(ended)\n%s\n", before, read_example(platform_program), after);
     seed_count = 0;
+    if (!strcmp(platform_program, "platgfx.lua")) {
+        seed_data("/sd/platform.tgf", platform_tgf, platform_tgf_len);
+        seed_data("/sd/platform.map", platform_map, platform_map_len);
+    }
     run_program(text);
+}
+
+static void run_platform(const char *bot, int stop, int n_arg, const char *shot_name)
+{
+    play_platform(bot, stop, n_arg, "", "");
     CHECK(printed("Ready.") && !shows("Error"));
-    if (shot_name)
-        shot(shot_name);
+    if (shot_name) {
+        char name[64];
+        snprintf(name, sizeof name, "%.*s_%s", (int)strcspn(platform_program, "."), platform_program, shot_name);
+        shot(name);
+    }
 }
 
 /* The Lua game's rules are the C game's, to the 256th of a pixel, so with the same buttons it goes as the C game does: the lines are the ones the C
  * game gives with the same bots (test_game.c, test_same_lines_as_lua, checks them there): the state, the frame, the coins, the score, the lives,
  * where the player is (in 256ths of a pixel), the camera, and the checksum of where the player was, whether on the ground, the score, the lives
  * and the state before every frame. */
-static void test_game_example_platform(void)
+static void check_platform(const char *program)
 {
-    run_platform("jump", -1, 0, "platform_win");
+    platform_program = program;
+    run_platform("jump", -1, 0, "win");
     CHECK(printed("win 884: coins 19 score 1390 lives 3 x 467976 y 45056 cam 1600 sum 261aca78"));
     CHECK(pixels('Y') > 200 && pixels(252) > 200);                    /* YOU WIN! in yellow, the score and PRESS START in white */
     CHECK(image[100][247] == 'm' && image[100][248] == 'k' && image[100][246] != 'm');   /* the flag pole, at 1840 - 1600: light, dark */
     CHECK(image[39][240] == 'P' && image[39][246] == 'P' && image[39][247] == 'm');      /* the flag, to the left of it */
     CHECK(image[21][245] == 'O' && image[21][250] == 'O' && image[16][247] != 'm');      /* the gold ball on the top, and nothing above */
-    run_platform("walk", -1, 0, "platform_over");                     /* right only: the first walker takes all three lives */
+    run_platform("walk", -1, 0, "over");                     /* right only: the first walker takes all three lives */
     CHECK(printed("gameover 702: coins 0 score 0 lives 0 x 59992 y 170696 cam 82 sum 94e426ad"));
     CHECK(pixels('Y') > 200);                                          /* GAME OVER */
-    run_platform("jump", 300, 0, "platform_300");                     /* in the air over the stairs, after a coin and a walker */
+    run_platform("jump", 300, 0, "300");                     /* in the air over the stairs, after a coin and a walker */
     CHECK(printed("playing 300: coins 3 score 130 lives 3 x 163806 y 14728 cam 487 sum 6cc7fde9"));
     CHECK(pixels('Y') == 0);
     run_platform("late", -1, 4, NULL);                                /* 4 frames after running off an edge a jump still works ... */
@@ -2105,7 +2140,7 @@ static void test_game_example_platform(void)
     run_platform("left", 100, 0, NULL);                               /* the left end of the level is a wall: the box stops at 0 */
     CHECK(printed("playing 100: coins 0 score 0 lives 3 x -768 y 45056 cam 0 sum 1e80294f"));
     /* the first picture */
-    run_platform("jump", 0, 0, "platform_start");
+    run_platform("jump", 0, 0, "start");
     CHECK(printed("playing 0: coins 0 score 0 lives 3 x 8192 y 45056 cam 0 sum 00000000") && presents == 1);
     CHECK(image[184][40] == 'o' && image[182][42] == 'q');            /* the player at 32, 176: its body, and its eye's white */
     CHECK(image[186][295] == 'u');                                     /* the first walker, a fraction of a pixel to the left of 288 */
@@ -2114,6 +2149,25 @@ static void test_game_example_platform(void)
     CHECK(image[20][300] == 0 && image[170][0] == 'K' && image[191][0] == 'L');   /* the sky (the backdrop), the far hills, the near ones */
     CHECK(image[8][14 * 16 + 8] == 'H' && image[8][18 * 16 + 8] == 'o');   /* the coin and the player on the line at the top */
     CHECK(pixels('Y') == 0 && pixels(252) > 100);                     /* the score in white, no message */
+}
+
+/* platform.lua, and platgfx.lua, which has the same game with its pictures and level in files, so it plays the same */
+static void test_game_example_platform(void)
+{
+    platform_tgf_len = example_data("platform.tgf", platform_tgf, sizeof platform_tgf);
+    platform_map_len = example_data("platform.map", platform_map, sizeof platform_map);
+    check_platform("platform.lua");
+    check_platform("platgfx.lua");
+    /* platgfx.lua takes the marks of the player, the coins and the walkers off the map (the goal's stay: they are the flag pole) */
+    play_platform("jump", 0, 0, "", "print(\"marks \" .. gettile(2, 11) .. gettile(8, 10) .. gettile(18, 11) .. gettile(115, 2))");
+    CHECK(printed("marks 0006"));
+    /* the level is the file's: the player's mark moved from column 2 to 5 in the map file moves the player */
+    play_platform("jump", 0, 0, "gfx(16) local m = readmap(\"platform.map\") local L = m[2]\n"
+                  "L[11 * L.w + 6], L[11 * L.w + 3] = L[11 * L.w + 3], 0 writemap(\"platform.map\", m)\n", "");
+    CHECK(printed("playing 0: coins 0 score 0 lives 3 x 20480 y 45056 cam 0 sum 00000000"));
+    /* and with no player's mark the program says what is missing */
+    play_platform("jump", 0, 0, "gfx(16) local m = readmap(\"platform.map\") m[2][11 * m[2].w + 3] = 0 writemap(\"platform.map\", m)\n", "");
+    CHECK(shows("Error") && shows("flag 32"));
 }
 
 /* ---- sound ---- */
@@ -4292,6 +4346,54 @@ static void test_editor_map_fill(void)
     CHECK(printed("fill 2048"));
 }
 
+/* platgfx.lua's graphics opened in the editor, the map looked at, saved and left: the editor puts its letters into the file's empty tiles (the
+ * same as the game's font() makes), and the game plays and looks the same with the file it saved */
+static void test_editor_platgfx(void)
+{
+    fresh();
+    CHECK(put_data("/sd/PLATFORM.TGF", platform_tgf, platform_tgf_len) > 0 && put_data("/sd/PLATFORM.MAP", platform_map, platform_map_len) > 0);
+    editor_run("PLATFORM.TGF\n", "..{F4}...^S..{ESC}", NULL);
+    CHECK(shows("Left the editor.") && !shows("without saving"));
+    static uint8_t saved[sizeof platform_tgf];
+    const long n = file_bytes("/sd/PLATFORM.TGF", saved, sizeof saved);
+    CHECK(n > (long)platform_tgf_len && n < (long)sizeof saved);   /* with the letters */
+    static uint8_t made[sizeof platform_tgf];
+    const size_t made_len = platform_tgf_len;
+    memcpy(made, platform_tgf, made_len);
+    memcpy(platform_tgf, saved, (size_t)n);
+    platform_tgf_len = (size_t)n;
+    platform_program = "platgfx.lua";
+    run_platform("jump", -1, 0, NULL);
+    CHECK(printed("win 884: coins 19 score 1390 lives 3 x 467976 y 45056 cam 1600 sum 261aca78") && pixels('Y') > 200);
+    CHECK(image[100][247] == 'm' && image[39][240] == 'P');           /* the flag pole */
+    static uint8_t before[TG_HEIGHT][TG_WIDTH];
+    run_platform("jump", 0, 0, NULL);
+    memcpy(before, image, sizeof image);
+    memcpy(platform_tgf, made, made_len);                             /* the file as it is in examples/, for the same picture */
+    platform_tgf_len = made_len;
+    run_platform("jump", 0, 0, NULL);
+    CHECK(!memcmp(before, image, sizeof image) && pixels(252) > 100);
+}
+
+/* platgfx.lua as a cartridge: main.lua (the program, with the bot) and its two files in one zip archive, run with RUN platform.zip */
+static void test_platgfx_cartridge(void)
+{
+    static char main_lua[65536];
+    const int n = snprintf(main_lua, sizeof main_lua, platform_bot, "jump", -1, 0);
+    snprintf(main_lua + n, sizeof main_lua - (size_t)n, "%s\nprint(ended)\n", read_example("platgfx.lua"));
+    static const char *const names[] = {"main.lua", "platform.tgf", "platform.map"};
+    const char *texts[] = {main_lua, (const char *)platform_tgf, (const char *)platform_map};
+    const size_t lens[] = {strlen(main_lua), platform_tgf_len, platform_map_len};
+    static uint8_t z[200000];
+    fresh();
+    CHECK(put_data("/sd/platform.zip", z, zip_of(z, 3, names, texts, lens)) > 0);
+    type("CLS\nRUN platform.zip\n");
+    CHECK(go() == -1 && !shows("Error"));
+    CHECK(printed("win 884: coins 19 score 1390 lives 3 x 467976 y 45056 cam 1600 sum 261aca78"));
+    type("UNMOUNT\n");
+    CHECK(go() == -1);
+}
+
 static void script_tile0(int f)
 {
     if (f == 1)
@@ -4331,6 +4433,8 @@ static void test_editor(void)
     test_editor_map_copy();
     test_editor_map_copy_keys();
     test_editor_map_fill();
+    test_editor_platgfx();
+    test_platgfx_cartridge();
     test_editor_tile0();
     test_editor_group_sprites();
     test_editor_group();
