@@ -4394,6 +4394,19 @@ static void test_platgfx_cartridge(void)
     CHECK(go() == -1);
 }
 
+/* examples/platmake.lua makes the two files platgfx.lua uses, exactly as they are in examples/ */
+static void test_platmake(void)
+{
+    seed_count = 0;
+    run_program(read_example("platmake.lua"));
+    CHECK(printed("platform.tgf and platform.map made: tiles 1 to 119") && !shows("Error"));
+    static uint8_t made[sizeof platform_tgf];
+    long n = file_bytes("/sd/platform.tgf", made, sizeof made);
+    CHECK(n == (long)platform_tgf_len && !memcmp(made, platform_tgf, platform_tgf_len));
+    n = file_bytes("/sd/platform.map", made, sizeof made);
+    CHECK(n == (long)platform_map_len && !memcmp(made, platform_map, platform_map_len));
+}
+
 static void script_tile0(int f)
 {
     if (f == 1)
@@ -4435,6 +4448,7 @@ static void test_editor(void)
     test_editor_map_fill();
     test_editor_platgfx();
     test_platgfx_cartridge();
+    test_platmake();
     test_editor_tile0();
     test_editor_group_sprites();
     test_editor_group();

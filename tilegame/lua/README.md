@@ -289,8 +289,10 @@ redrawn, moved and added, and the level changed or made longer:
 
 The sprites go by their numbers (1 to 4 the player, 5 to 8 the coin turning, 9 to 11 the walker), and so do the animation tables (1 to
 4). The yellow letters of GAME OVER and YOU WIN! are copies of the white ones, which the program makes in working tiles: files never hold
-those. The two files were made from `platform.lua`'s own drawing and level, so the two programs play and look the same: the test plays
-both with the same bots, and also opens the graphics in the editor, saves them and plays again with what it saved.
+those. The two files were made by `examples/platmake.lua`, which is `platform.lua`'s own drawing and level with the coins and the starts
+put in as marked tiles, then `savegfx` and `savemap`: RUN it to make them again (it writes over them). So the two programs play and look
+the same: the test plays both with the same bots, opens the graphics in the editor, saves them and plays again with what it saved, and
+checks that `platmake.lua` makes the two files exactly.
 
 It is a cartridge as it is: copy `platgfx.lua` to `main.lua`, make the archive with `zip -0 platform.zip main.lua platform.tgf platform.map`,
 and `RUN platform.zip`.
