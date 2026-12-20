@@ -3655,7 +3655,7 @@ static int blue_in(const uint8_t (*im)[TG_WIDTH], int x0, int y0, int w, int h)
 /* The keys tab (F5 or ?): the keys a page, the headings on blue; Escape or F1 to F4 go back; every line fits and has its letters */
 static void test_editor_keys_tab(void)
 {
-    /* tiles of 8: two pages of two columns (headings at rows 0, 5, 9, 13, 21 and 0, 3, 8, 13, 18; then 0, 8, 14: the map's and the file's);
+    /* tiles of 8: two pages of two columns (headings at rows 0, 5, 9, 13, 21 and 0, 3, 8, 13, 18; then 0, 8, 14, 18: the map's and the file's);
      * Page Down turns to the second; Escape goes back */
     fresh();
     keys_seen_at = 6;
@@ -3671,6 +3671,7 @@ static void test_editor_keys_tab(void)
     CHECK(keys_seen[16 + 25 * 8 + 1][310] == 248);
     CHECK(keys_seen[115][120] == 248);                                                    /* no drawing (past the end of "B BOX   K PICK") */
     CHECK(keys_seen2[16 + 1][150] == 255 && keys_seen2[16 + 8 * 8 + 1][150] == 255 && keys_seen2[16 + 14 * 8 + 1][150] == 255);
+    CHECK(keys_seen2[16 + 18 * 8 + 1][150] == 255 && keys_seen2[16 + 22 * 8 + 1][150] == 248);   /* the file's, and nothing after its lines */
     CHECK(keys_seen2[16 + 5 * 8 + 1][150] == 248 && keys_seen2[16 + 1][310] == 248);   /* (the second column empty) */
 
     /* tiles of 16: four pages, ? to come; Page Down, a click, the wheel away, Page Down: the second, third, second, third (headings at rows 0,
@@ -3702,7 +3703,7 @@ static void test_editor_keys_tab(void)
               "  for c in s:gmatch(\".\") do if not chars:find(c, 1, true) then bad = bad + 1 end end\n"
               "end\n"
               "print(\"keys lines \" .. #keys .. \" bad \" .. bad)\n");
-    CHECK(printed("keys lines 64 bad 0"));
+    CHECK(printed("keys lines 68 bad 0"));
 }
 
 /* tiles of 8: tile 1 drawn at (0, 0) at frame 3; a click on the group of four (at 144, 16) at its bottom left, tile 2, at 6; tile 2 drawn at (7, 7) at 9 */
@@ -3884,7 +3885,8 @@ static void test_editor_map_layers(void)
     shot("editor_map_layers");
     CHECK(keys_seen[16 + 1 * 8 + 1][1 * 8 + 1] == 70);                                        /* layer 1's tile behind layer 2 (beside the pointer) */
     CHECK(keys_seen[16 + 5 * 8 + 2][5 * 8 + 2] == 250 || keys_seen[16 + 5 * 8 + 2][5 * 8 + 2] == 251);
-    CHECK(blue_in(image, 208, 160, 8, 8) > 20 && blue_in(image, 224, 160, 8, 8) > 20);      /* K, and X (the flip picked up) */
+    CHECK(blue_in(image, 208, 160, 8, 8) > 20 && blue_in(image, 24, 208, 8, 8) > 20);       /* K, and X below the view (the flip picked up) */
+    CHECK(blue_in(image, 40, 208, 8, 8) == 0);                                                /* (not Y) */
     CHECK(blue_in(image, 192, 176, 8, 8) > 20 && blue_in(image, 208, 176, 8, 8) == 0 && image[176][208] == 249 && image[176][224] == 248);   /* layer 1; 2 there; 3 not */
     CHECK(image[208 + 4][4] == 70 && image[208 + 4][8 + 4] == 70);                            /* A and B in the line below the view */
     run_check(COUNT_LUA "local m = readmap(\"M2.MAP\")\nlocal L1, L2 = m[1], m[2]\n"
@@ -3964,6 +3966,171 @@ static void test_editor_map_leave(void)
     CHECK(printed("lv 1"));
 }
 
+static int colour_in(const uint8_t (*im)[TG_WIDTH], int c, int x0, int y0, int w, int h)
+{
+    int n = 0;
+    for (int y = y0; y < y0 + h; y++)
+        for (int x = x0; x < x0 + w; x++)
+            n += im[y][x] == c;
+    return n;
+}
+
+/* tile 1 filled at 6; on the map, a box of it dragged from 2, 2 to 4, 3 (12 to 14); the pen with A flipped across at 5, 2 (17), and not at 20, 3
+ * (20); C dragged from 2, 2 to 5, 3 (23 to 25); the copy moved to 10, 10 (26) and pasted there (28); flipped across (X at 30), pasted with the
+ * right button at 20, 2 (32) and the left at 20, 6 (34); 2, 3 to 3, 3 cut with the right button (C at 37, 38 to 40) and pasted at 0, 12 (42) and
+ * 0, 14 (45), that undone (Z at 47); then on the tiles (F1), tile 2, the pen dragged from 1, 1 to 3, 3 (54 to 56) */
+static void script_map_copy(int f)
+{
+    if (f == 1)
+        mouse_to(160, 120, 0, 0);
+    else if (f == 6)
+        mouse_to(PIXEL_AT(8, 3, 3), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 12 || f == 23)
+        mouse_to(VIEW8(2, 2), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 13)
+        mouse_to(VIEW8(4, 3), PLAT_MOUSE_LEFT, 0);
+    else if (f == 17)
+        mouse_to(VIEW8(5, 2), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 20)
+        mouse_to(VIEW8(20, 3), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 24)
+        mouse_to(VIEW8(5, 3), PLAT_MOUSE_LEFT, 0);
+    else if (f == 26)
+        mouse_to(VIEW8(10, 10), 0, 0);
+    else if (f == 28)
+        mouse_to(VIEW8(10, 10), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 32)
+        mouse_to(VIEW8(20, 2), PLAT_MOUSE_RIGHT, PLAT_MOUSE_RIGHT);
+    else if (f == 34)
+        mouse_to(VIEW8(20, 6), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 38)
+        mouse_to(VIEW8(2, 3), PLAT_MOUSE_RIGHT, PLAT_MOUSE_RIGHT);
+    else if (f == 39)
+        mouse_to(VIEW8(3, 3), PLAT_MOUSE_RIGHT, 0);
+    else if (f == 42)
+        mouse_to(VIEW8(0, 12), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 45)
+        mouse_to(VIEW8(0, 14), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 54)
+        mouse_to(PIXEL_AT(8, 1, 1), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 55)
+        mouse_to(PIXEL_AT(8, 3, 3), PLAT_MOUSE_LEFT, 0);
+    else if (f == 7 || f == 14 || f == 18 || f == 21 || f == 25 || f == 29 || f == 33 || f == 35 || f == 40 || f == 43 || f == 46 || f == 56)
+        mouse_to(mouse_x, mouse_y, 0, 0);
+    script_keys_tab(f);
+}
+
+/* A layer of 3 x 3 (typed); V with nothing copied (12: the pen stays); tile 1 put at 2, 2 (13); X clicked below the view (15); C dragged with
+ * the right button from 1, 1 to 5, 5 (18 to 20): what is in the layer, 2 x 2, cut, and that undone (Z at 21); the copy pasted at 0, 0 (22);
+ * then the keys tab (? at 25) and the mouse moved over where the view was (27) */
+static void script_map_copy_small(int f)
+{
+    if (f == 1)
+        mouse_to(160, 120, 0, 0);
+    else if (f == 13)
+        mouse_to(VIEW8(2, 2), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 15)
+        mouse_to(3 * 8 + 3, 208 + 3, PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 18)
+        mouse_to(VIEW8(1, 1), PLAT_MOUSE_RIGHT, PLAT_MOUSE_RIGHT);
+    else if (f == 19)
+        mouse_to(VIEW8(5, 5), PLAT_MOUSE_RIGHT, 0);
+    else if (f == 22)
+        mouse_to(VIEW8(0, 0), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 27)
+        mouse_to(VIEW8(5, 5), 0, 0);
+    else if (f == 14 || f == 16 || f == 20 || f == 23)
+        mouse_to(mouse_x, mouse_y, 0, 0);
+    script_keys_tab(f);
+}
+
+/* Copy and paste on the map, with the mouse: the cells being copied marked, the copy following the pointer, flipped, pasted with the right button
+ * (its tile 0 leaves what is there), cut, undone; on the tiles the tool is the pen again (not the map's C or V) */
+static void test_editor_map_copy(void)
+{
+    fresh();
+    keys_seen_at = 25;    /* C dragged over 2, 2 to 5, 3 */
+    keys_seen_at2 = 28;   /* the copy at the pointer, 10, 10 */
+    editor_run("MC.TGF\n8\n", "..f....{F4}.b....xp..x..c.......x......c.........z.^S.{F1}{DOT}....^S..{ESC}", script_map_copy);
+    keys_seen_at2 = 0;
+    CHECK(shows("Left the editor.") && !shows("without saving"));
+    shot("editor_map_copy");
+    memcpy(image, keys_seen, sizeof image);
+    shot("editor_map_copy_mark");
+    memcpy(image, keys_seen2, sizeof image);
+    shot("editor_map_copy_paste");
+    CHECK(colour_in(keys_seen, 253, 24, 32, 8, 8) == 16 && colour_in(keys_seen, 253, 48, 32, 8, 8) == 0);   /* 3, 2 marked (yellow lines); 6, 2 not */
+    CHECK(colour_in(keys_seen, 253, 24, 48, 8, 8) == 0 && colour_in(keys_seen, 70, 24, 32, 8, 8) == 48);    /* nor 3, 4; tile 1 under the lines */
+    CHECK(blue_in(keys_seen, 224, 160, 8, 8) > 20 && blue_in(keys_seen2, 240, 160, 8, 8) > 20 && blue_in(keys_seen2, 224, 160, 8, 8) == 0);   /* C, then V */
+    CHECK(colour_in(keys_seen2, 70, 96, 96, 8, 8) == 48 && colour_in(keys_seen2, 253, 96, 96, 8, 8) == 16);   /* the copy at 12, 10, marked */
+    CHECK(colour_in(keys_seen2, 70, 104, 104, 8, 8) == 0 && colour_in(keys_seen2, 253, 104, 104, 8, 8) == 16);   /* its tile 0 at 13, 11 */
+    CHECK(colour_in(keys_seen2, 253, 112, 96, 8, 8) == 0 && colour_in(keys_seen2, 70, 112, 96, 8, 8) == 0);     /* 14, 10: past it */
+    CHECK(colour_in(keys_seen2, 253, 24, 32, 8, 8) == 0);                                                         /* 3, 2 no longer marked */
+    run_check("gfx(8) loadgfx(\"MC.TGF\")\n" COUNT_LUA
+              "local L = readmap(\"MC.MAP\")[1]\n"
+              "local function e(x, y) return \" \" .. L[y * L.w + x + 1] end\n"
+              "print(\"cp\" .. e(2, 2) .. e(2, 3) .. e(4, 3) .. e(5, 2) .. e(13, 10) .. e(13, 11) .. e(10, 11) .. \" \" .. count(L, 0))\n"
+              "print(\"right\" .. e(20, 2) .. e(21, 2) .. e(20, 3) .. e(23, 3) .. e(20, 4))\n"
+              "print(\"left\" .. e(20, 6) .. e(21, 6) .. e(20, 7) .. e(21, 7))\n"
+              "print(\"cut\" .. e(0, 12) .. e(1, 12) .. e(2, 12) .. e(0, 14))\n"
+              "print(\"pen \" .. tilepix(2, 1, 1) .. \" \" .. tilepix(2, 2, 2) .. \" \" .. tilepix(2, 3, 1) .. \" \" .. tilepix(2, 1, 3))\n");
+    CHECK(printed("cp 1 0 1 1025 1025 0 1 2019"));   /* 64 * 32 - 29 */
+    CHECK(printed("right 1 1025 1 1025 0"));
+    CHECK(printed("left 1 1025 0 1025"));             /* (the blank tile 0 not flipped) */
+    CHECK(printed("cut 1 1 0 0"));
+    CHECK(printed("pen 70 70 0 0"));                 /* a line, not a rectangle */
+
+    /* a copy of no more than is in the layer; a cut undone; the copy does not follow the pointer over the keys tab */
+    fresh();
+    keys_seen_at = 29;
+    editor_run("MS.TGF\n8\n", "..{F4}.n3x3{CR}.pv...c....z...?.....{ESC}.^S.{ESC}", script_map_copy_small);
+    CHECK(shows("Left the editor.") && !shows("without saving"));
+    CHECK(blue_in(image, 24, 208, 8, 8) > 20 && blue_in(image, 40, 208, 8, 8) == 0);                  /* X clicked: A flipped across */
+    CHECK(blue_in(keys_seen, 128, 0, 24, 8) > 20 && colour_in(keys_seen, 253, 0, 16, 192, 192) == 0);   /* the keys, no yellow lines */
+    run_check(COUNT_LUA "local L = readmap(\"MS.MAP\")[1]\n"
+              "print(\"small \" .. L.w .. \" \" .. L.h .. \" \" .. L[1 * 3 + 1 + 1] .. \" \" .. L[2 * 3 + 2 + 1] .. \" \" .. L[1] .. \" \" .. count(L, 1))\n");
+    CHECK(printed("small 3 3 1 1 0 2"));
+}
+
+/* tiles of 16, the pointer at 160, 120 (the view's 10, 6) */
+static void script_map_copy_keys(int f)
+{
+    if (f == 1)
+        mouse_to(160, 120, 0, 0);
+    else if (f == 6)
+        mouse_to(PIXEL_AT(16, 3, 3), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    else if (f == 7)
+        mouse_to(160, 120, 0, 0);
+    script_keys_tab(f);
+}
+
+/* Copy and paste from the keys, with tiles of 16: a box of tile 1 from 10, 6 to 11, 7 (space at each end); C, space at 11, 7, the pointer to
+ * 10, 6 (the cells marked as it goes), space; the copy follows the pointer two cells left, and space pastes it there. Then C with one end
+ * (P before the other: nothing marked), and V with the pointer taken off the view (the copy not shown) */
+static void test_editor_map_copy_keys(void)
+{
+    fresh();
+    keys_seen_at = 22;    /* the four cells marked */
+    keys_seen_at2 = 27;   /* the copy at 8, 6 */
+    editor_run("MK.TGF\n16\n", "..f......{F4}.b {RIGHT}{DOWN} c {LEFT}{UP}.. {LEFT}{LEFT}.. c pv{RIGHT}{RIGHT}{RIGHT}{RIGHT}.^S..{ESC}",
+               script_map_copy_keys);
+    keys_seen_at2 = 0;
+    CHECK(shows("Left the editor.") && !shows("without saving"));
+    shot("editor_map_copy_keys_end");
+    CHECK(colour_in(image, 252, 48, 208, 16, 16) > 10 && blue_in(image, 48, 208, 16, 16) == 0);   /* X below the view, A not flipped */
+    CHECK(colour_in(image, 253, 0, 16, 192, 192) == 0 && image[16 + 6 * 16 + 4][8 * 16 + 12] == 70);   /* at the end nothing marked; 8, 6 pasted */
+    memcpy(image, keys_seen, sizeof image);
+    shot("editor_map_copy_keys");
+    CHECK(colour_in(keys_seen, 253, 176, 128, 16, 16) == 64 && colour_in(keys_seen, 253, 176, 144, 16, 16) == 0);   /* 11, 7 marked; 11, 8 not */
+    CHECK(colour_in(keys_seen, 253, 144, 112, 16, 16) == 0 && colour_in(keys_seen, 253, 176, 112, 16, 16) == 64);   /* nor 9, 6; 11, 6 is */
+    CHECK(colour_in(keys_seen2, 70, 144, 128, 16, 16) == 192 && colour_in(keys_seen2, 253, 144, 128, 16, 16) == 64);   /* the copy at 9, 7 */
+    CHECK(colour_in(keys_seen2, 253, 112, 112, 16, 16) == 0);                                                          /* not at 7, 6 */
+    run_check(COUNT_LUA "local L = readmap(\"MK.MAP\")[1]\n"
+              "local function e(x, y) return \" \" .. L[y * L.w + x + 1] end\n"
+              "print(\"keys\" .. e(8, 6) .. e(9, 6) .. e(8, 7) .. e(9, 7) .. e(10, 6) .. e(11, 7) .. e(7, 6) .. \" \" .. count(L, 1))\n");
+    CHECK(printed("keys 1 1 1 1 1 1 0 8"));
+}
+
 static void script_tile0(int f)
 {
     if (f == 1)
@@ -4000,6 +4167,8 @@ static void test_editor(void)
     test_editor_map_layers();
     test_editor_map16();
     test_editor_map_leave();
+    test_editor_map_copy();
+    test_editor_map_copy_keys();
     test_editor_tile0();
     test_editor_group_sprites();
     test_editor_group();

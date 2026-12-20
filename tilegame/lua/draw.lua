@@ -21,7 +21,10 @@
 -- The map (F4): the map file is the graphics file's name with .MAP (Ctrl+O there opens another), made with a layer of 64 x 32 tiles (32 x 16 of 16
 -- pixels) if it is not there. The left button puts down tile A, the tile being drawn (click one in the sheet, or , . to change it), the right one
 -- tile B (0 at first: it rubs out; the right button in the sheet, or [ ]); the middle one picks a tile up from the map as A. The same tools as the
--- drawing, on the map's cells. X and Y flip A as it is put down. W A S D scroll (Shift: a page), as does the wheel; Home goes to the top left.
+-- drawing, on the map's cells, and two of its own: C copies the cells from one corner to the other (drag over them, or space at each end; the
+-- right button cuts them, tile B in their place), and the copy is then pasted (V) where its top left is the pointer, which it follows: the left
+-- button puts all of it down, the right one all but its tile 0s, which leave what is there. X and Y flip A as it is put down (with V, the copy).
+-- W A S D scroll (Shift: a page), as does the wheel; Home goes to the top left.
 -- 1 to 4 the layer to draw (a new one is the size of the one before); N its size, typed (0 takes it away); M whether it wraps; Delete clears it;
 -- O shows the layer behind under it, or not; G the grid; Z undo (the map's own). The layer behind shows through the see-through pixels; where
 -- there is none, U's background does.
@@ -95,6 +98,10 @@ local KEYS = {
   "M LAYER WRAPS",
   "DEL CLEAR LAYER",
   "CTRL+O OTHER MAP",
+  "=MAP COPY/PASTE",
+  "C COPY  RIGHT: CUT",
+  "V PASTE  X Y FLIP",
+  "RIGHT: SKIP TILE 0",
   "=FILE",
   "CTRL+S SAVE",
   "CTRL+O OPEN ANOTHER",
@@ -138,7 +145,8 @@ local S, Z, CELLS                  -- the tile size; the drawing's zoom (128 pix
 local SHEETC                       -- the sheet's columns and rows on the screen (all 256 tiles of 8 pixels, a page of 64 of 16)
 local W_CANVAS, W_PAL, W_SHEET, W_FRAMES, W_FONT   -- working tiles: the drawing, the palette, the copies of sprites, of frames, a font
 local T_BLANK, T_PANEL, T_SEL, T_POINTER, T_FRAME, T_BOX0, T_BOX1, T_A, T_B, T_CHECK
-local T_OUT, T_GRID, T_FRAMEB, T_DIRTY  -- the map: outside a layer, its grid; tile B's frame in the sheet; unsaved (the number, with tiles of 16)
+local T_OUT, T_GRID, T_FRAMEB, T_DIRTY, T_MARK  -- the map: outside a layer, its grid; tile B's frame in the sheet; unsaved (the number, with
+                                                -- tiles of 16); the cells being copied, or pasted
 local VW, VH                       -- the map's view: its cells across and down
 local file, dirty
 local tab = "tile"                 -- "tile", "spr", "anim" (the sprites, and their animation tables) or "map"
@@ -199,7 +207,7 @@ local function plan(size, font_tiles)
   W_FRAMES = W_SHEET + SHEETC * SHEETC
   local u = W_FRAMES + 32
   T_BLANK, T_PANEL, T_SEL, T_POINTER, T_FRAME, T_BOX0, T_BOX1, T_A, T_B, T_CHECK = u, u + 1, u + 2, u + 3, u + 4, u + 5, u + 6, u + 7, u + 8, u + 9
-  T_OUT, T_GRID, T_FRAMEB, T_DIRTY = u + 10, u + 11, u + 12, u + 13
+  T_OUT, T_GRID, T_FRAMEB, T_DIRTY, T_MARK = u + 10, u + 11, u + 12, u + 13, u + 14
   VW, VH = 192 // S, 192 // S
   W_FONT = u + 16
   return W_FONT + font_tiles - 256
@@ -892,9 +900,13 @@ local function map_code()
 
 local MAP_MOST = 65536             -- the most tiles in a layer the editor makes (it holds them in a Lua table)
 local MAP_UNDO = 30                -- steps kept (a step can hold a whole layer)
-local MAP_BUTTONS = {{"P", "F", "L", "R"}, {"B", "K", "X", "Y"}, {"1", "2", "3", "4"}, {"G", "O", "M", "N"}}
-local MAP_HINTS = {P = "PEN", F = "FILL", L = "LINE", R = "RECTANGLE", B = "BOX", K = "PICK A TILE UP", X = "FLIP A ACROSS", Y = "FLIP A UP/DOWN",
-                   G = "GRID", O = "THE LAYER BEHIND", M = "THE LAYER WRAPS", N = "THE LAYER SIZE"}
+local MAP_BUTTONS = {{"P", "F", "L", "R"}, {"B", "K", "C", "V"}, {"1", "2", "3", "4"}, {"G", "O", "M", "N"}}   -- (X and Y: beside tile A, below)
+local MAP_HINTS = {P = "PEN", F = "FILL", L = "LINE", R = "RECTANGLE", B = "BOX", K = "PICK A TILE UP", C = "COPY, RIGHT: CUT", V = "PASTE THE COPY",
+                   X = "FLIP A ACROSS", Y = "FLIP A UP/DOWN", G = "GRID", O = "THE LAYER BEHIND", M = "THE LAYER WRAPS", N = "THE LAYER SIZE"}
+
+-- Copying and pasting: the copy (C) is {w =, h =, and its w * h entries}; while it is being taken, the cells from one corner to the other are
+-- marked (msel: x0, y0, x1, y1); with V the view shows it where it would go, its top left at mpaste (x, y), the cell under the pointer.
+local mclip, msel, mpaste
 
 local function new_layer(w, h, wrap)
   local t = {w = w, h = h, wrap = wrap or false}
@@ -933,6 +945,16 @@ end
 
 local blank0                       -- tile 0 is all see-through (as it is in most games: the empty tile), so the checks show where the layer behind has it
 
+local function pasted_at(x, y)     -- what the copy being pasted puts at the layer's x, y, if it reaches there
+  local p, c = mpaste, mclip
+  if p and x >= p.x and y >= p.y and x < p.x + c.w and y < p.y + c.h then return c[(y - p.y) * c.w + x - p.x + 1] end
+end
+
+local function marked(x, y)
+  local s = msel
+  return (s and x >= s[1] and y >= s[2] and x <= s[3] and y <= s[4]) or pasted_at(x, y) ~= nil
+end
+
 -- The view's cell cx, cy, from L (the layer being drawn) and B (the one behind, or nil).
 local function draw_map_cell(cx, cy, L, B)
   local x, y, sy = vx + cx, vy + cy, 16 // S + cy
@@ -945,14 +967,20 @@ local function draw_map_cell(cx, cy, L, B)
     if b and (b & 1023 ~= 0 or not blank0) then put_entry(cx, sy, b) else tile(cx, sy, T_CHECK) end
   end
   layer(2)
-  if e then put_entry(cx, sy, map_over[y * L.w + x + 1] or e) else tile(cx, sy, T_BLANK) end
+  if e then put_entry(cx, sy, pasted_at(x, y) or map_over[y * L.w + x + 1] or e) else tile(cx, sy, T_BLANK) end
   layer(3)
-  tile(cx, sy, grid and T_GRID or T_BLANK)
+  tile(cx, sy, marked(x, y) and T_MARK or grid and T_GRID or T_BLANK)
+end
+
+local function paste_cell()        -- where the copy would be pasted (V, the pointer on the view), or nil
+  if tool == "V" and mclip and in_view(mx, my) then return view_cell() end
 end
 
 local function draw_map_view()
   local L, B = map_layer(), behind_layer()
   blank0 = tiledef(0) == string.rep("\0", S * S)
+  local px, py = paste_cell()
+  mpaste = px and {x = px, y = py}
   for cy = 0, VH - 1 do
     for cx = 0, VW - 1 do draw_map_cell(cx, cy, L, B) end
   end
@@ -963,7 +991,7 @@ local function map_cell_changed(x, y)
 end
 
 local function draw_map_buttons()
-  local on = {[tool] = true, X = mflip & 1 == 1, Y = mflip & 2 == 2, G = grid, O = behind, M = map_layer().wrap, [tostring(lay)] = true}
+  local on = {[tool] = true, G = grid, O = behind, M = map_layer().wrap, [tostring(lay)] = true}
   for r, row in ipairs(MAP_BUTTONS) do
     for c, k in ipairs(row) do
       local t = T_PANEL
@@ -974,19 +1002,23 @@ local function draw_map_buttons()
   end
 end
 
--- Below the view: tiles A (as it is put down) and B, then the layer, its size, and (with tiles of 8) the map's file.
+-- Below the view: tiles A (as it is put down) and B, the buttons X and Y that flip A, then the layer's size, and (with tiles of 8) the layer
+-- and the map's file.
 local function draw_map_info()
   fill1(0, 208, 320, 16, T_PANEL)
   layer(2)
   tilefill(0, 208 // S, 320 // S, 16 // S, T_BLANK)
   fill1(0, 208, 2 * S, S, T_CHECK)
+  for f = 1, 2 do
+    if mflip & f == f then fill1((2 * f + 1) * S, 208, S, S, T_SEL) end
+  end
   layer(2)
   put_entry(0, 208 // S, cur.tile | (mflip << 10))
   tile(1, 208 // S, mapB)
   local L = map_layer()
-  local s = string.format("L%d %dX%d", lay, L.w, L.h) .. (L.wrap and " WRAPS" or "")
-  if S == 8 then s = s .. "  " .. map.name end
-  say(3 * S, 208, s, 320 // S - 3)
+  local s = string.format("%dX%d", L.w, L.h) .. (L.wrap and " WRAPS" or "")
+  if S == 8 then s = string.format("L%d ", lay) .. s .. "  " .. map.name end
+  say(3 * S, 208, "X Y " .. s, 320 // S - 3)
 end
 
 draw_map_screen = function()
@@ -1095,10 +1127,86 @@ local function map_flood(x, y, e)
   end
 end
 
+-- ---- copying and pasting ----
+
+local function set_sel(ax, ay, x, y)
+  msel = {math.min(ax, x), math.min(ay, y), math.max(ax, x), math.max(ay, y)}
+end
+
+-- C: the cells marked (those in the layer), as the copy; the right button (btn 2) cuts them, tile B in their place (`step`, a step to undo).
+-- V is the tool then, the copy where the pointer is.
+local function map_copy(btn, step)
+  local L, s = map_layer(), msel
+  local x0, y0, x1, y1 = math.max(0, s[1]), math.max(0, s[2]), math.min(L.w - 1, s[3]), math.min(L.h - 1, s[4])
+  msel = nil
+  if x0 > x1 or y0 > y1 then
+    draw_map_view()
+    status("NOTHING THERE TO COPY")
+    return
+  end
+  local c = {w = x1 - x0 + 1, h = y1 - y0 + 1}
+  for y = y0, y1 do
+    for x = x0, x1 do c[#c + 1] = L[y * L.w + x + 1] end
+  end
+  mclip = c
+  if btn == 2 then
+    put_cells = step.cells
+    for y = y0, y1 do
+      for x = x0, x1 do map_put(x, y, mapB) end
+    end
+    if next(step.cells) then map_remember(step) end
+  end
+  tool = "V"
+  draw_map_view()
+  draw_map_buttons()
+  status(string.format("%s %dX%d", btn == 2 and "CUT" or "COPIED", c.w, c.h), 3)
+end
+
+-- V: the copy with its top left at x, y (what is outside the layer left out); the right button leaves the cells under its tile 0s as they are.
+local function map_paste(btn, x, y)
+  local c, step = mclip, {lay = lay, cells = {}}
+  put_cells = step.cells
+  for j = 0, c.h - 1 do
+    for i = 0, c.w - 1 do
+      local e = c[j * c.w + i + 1]
+      if btn == 1 or e & 1023 ~= 0 then map_put(x + i, y + j, e) end
+    end
+  end
+  if next(step.cells) then map_remember(step) end
+end
+
+-- X or Y with V: the copy flipped (f: 1 across, 2 up and down), each entry with it; a blank tile 0 stays as it is, flipping it would change
+-- nothing but its number (and a game may look for 0).
+local function flip_copy(f)
+  local c = mclip
+  local t = {w = c.w, h = c.h}
+  for j = 0, c.h - 1 do
+    for i = 0, c.w - 1 do
+      local si, sj = f == 1 and c.w - 1 - i or i, f == 2 and c.h - 1 - j or j
+      local e = c[sj * c.w + si + 1]
+      if e & 1023 ~= 0 or not blank0 then e = e ~ (f << 10) end
+      t[j * c.w + i + 1] = e
+    end
+  end
+  mclip = t
+  draw_map_view()
+end
+
+-- With V, the copy follows the pointer: the view drawn again when the cell it would go to changes (or it comes or goes).
+local function paste_follow()
+  local x, y = paste_cell()
+  local p = mpaste
+  if x ~= (p and p.x) or y ~= (p and p.y) then draw_map_view() end
+end
+
 local function map_stroke_end()
   local s = mstroke
   if not s then return end
   mstroke = nil
+  if s.sel then
+    map_copy(s.btn, s.step)
+    return
+  end
   put_cells = s.step.cells
   if s.ax then
     map_over = {}
@@ -1108,12 +1216,21 @@ local function map_stroke_end()
   if next(s.step.cells) then map_remember(s.step) end
 end
 
+-- The pointer moved (or the view under it): a stroke goes on, the cells being copied (C from the keys too) are marked to it, the copy follows it.
 map_stroke_move = function()
-  local s = mstroke
-  if not s then return end
+  if keys_page then return end      -- (the keys are on the screen, not the map)
+  local s = mstroke or (mpending and mpending.sel and mpending)
+  if not s then
+    paste_follow()
+    return
+  end
   local x, y = view_cell()
   if x == s.x and y == s.y then return end
-  if s.ax then
+  if s.sel then
+    s.x, s.y = x, y
+    set_sel(s.ax, s.ay, x, y)
+    draw_map_view()
+  elseif s.ax then
     s.x, s.y = x, y
     map_over = {}
     shape(s.ax, s.ay, x, y, s.e, over_put)
@@ -1125,11 +1242,11 @@ map_stroke_move = function()
   end
 end
 
--- What the map is doing ends: a stroke, a line or box from the keys.
+-- What the map is doing ends: a stroke, a line or box from the keys, cells being copied from the keys (not copied).
 local function map_stop()
   map_stroke_end()
   if mpending then
-    mpending, map_over = nil, {}
+    mpending, map_over, msel = nil, {}, nil
     draw_map_view()
   end
 end
@@ -1141,6 +1258,9 @@ local function map_press(btn, keys)
   if tool == "K" then
     local e = entry_at(map_layer(), x, y)
     if e and btn == 1 then map_set_a(e & 1023, e >> 10) elseif e then map_set_b(e & 1023) end
+    return
+  elseif tool == "V" then
+    map_paste(btn, x, y)
     return
   end
   local e = btn == 1 and (cur.tile | (mflip << 10)) or mapB
@@ -1154,21 +1274,22 @@ local function map_press(btn, keys)
     map_put(x, y, e)
     if keys then map_stroke_end() end
   elseif keys then
-    if mpending then
-      mstroke = {btn = btn, e = mpending.e, step = step, ax = mpending.x, ay = mpending.y, x = x, y = y}
+    local p = mpending
+    if p then                        -- (the button the first end was given with: what C does)
+      mstroke = {btn = p.btn, e = p.e, step = step, ax = p.ax, ay = p.ay, x = x, y = y, sel = p.sel}
       mpending = nil
       map_stroke_end()
     else
-      mpending = {x = x, y = y, e = e}
+      mpending = {btn = btn, e = e, ax = x, ay = y, x = x, y = y, sel = tool == "C"}
       map_over = {}
-      over_put(x, y, e)
+      if tool == "C" then set_sel(x, y, x, y) else over_put(x, y, e) end
       draw_map_view()
       status("SPACE AT OTHER END")
     end
   else
-    mstroke = {btn = btn, e = e, step = step, ax = x, ay = y, x = x, y = y}
+    mstroke = {btn = btn, e = e, step = step, ax = x, ay = y, x = x, y = y, sel = tool == "C"}
     map_over = {}
-    over_put(x, y, e)
+    if tool == "C" then set_sel(x, y, x, y) else over_put(x, y, e) end
     draw_map_view()
   end
 end
@@ -1384,9 +1505,9 @@ local function map_key(k)
   elseif k == "s" or k == "S" then map_scroll(0, k == "S" and VH or 1)
   elseif k == "a" or k == "A" then map_scroll(k == "A" and -VW or -1, 0)
   elseif k == "d" or k == "D" then map_scroll(k == "D" and VW or 1, 0)
+  elseif (u == "X" or u == "Y") and tool == "V" then flip_copy(u == "X" and 1 or 2)
   elseif u == "X" or u == "Y" then
     mflip = mflip ~ (u == "X" and 1 or 2)
-    draw_map_buttons()
     draw_map_info()
   elseif u == "G" then
     grid = not grid
@@ -1409,12 +1530,18 @@ local function map_key(k)
   elseif k == "[" then map_set_b(mapB - 1)
   elseif k == "]" then map_set_b(mapB + 1)
   elseif #k == 1 and k >= "1" and k <= "4" then map_layer_key(k:byte() - 48)
-  elseif u == "P" or u == "F" or u == "L" or u == "R" or u == "B" or u == "K" then
+  elseif u == "V" and not mclip then status("NOTHING COPIED YET: C")
+  elseif u == "P" or u == "F" or u == "L" or u == "R" or u == "B" or u == "K" or u == "C" or u == "V" then
     map_stop()
     tool = u
     draw_map_buttons()
+    paste_follow()
   end
   return true
+end
+
+local function info_button(x, y)   -- X or Y below the view, if one is at x, y
+  if y >= 208 and y < 208 + S then return ({[3] = "X", [5] = "Y"})[x // S] end
 end
 
 -- A click on the map's screen: the view, the sheet (left: tile A, right: tile B), the buttons.
@@ -1428,6 +1555,8 @@ local function map_click(btn, keys, x, y)
     local c, r = (x - 192) // S, (y - 144) // 16 + 1
     local k = c % 2 == 0 and MAP_BUTTONS[r][c // 2 + 1]
     if k then map_key(k:lower()) end
+  elseif info_button(x, y) then
+    map_key(info_button(x, y):lower())
   end
 end
 
@@ -1451,6 +1580,9 @@ local function map_hover(x, y)
     end
   elseif y >= 208 and y < 208 + S and x < 2 * S then
     return x < S and string.format("A: TILE %03d", cur.tile) or string.format("B: TILE %03d", mapB)
+  elseif info_button(x, y) then
+    local k = info_button(x, y)
+    return k .. " " .. (tool == "V" and ({X = "FLIP COPY ACROSS", Y = "FLIP COPY UP/DOWN"})[k] or MAP_HINTS[k])
   end
   return map.name .. (map_dirty and " *" or "")
 end
@@ -1477,7 +1609,7 @@ end
 local function set_tab(t)
   if t == tab and not keys_page then return end
   stop_doing()
-  if t == "map" then mp.ensure() end
+  if t == "map" then mp.ensure() elseif tool == "C" or tool == "V" then tool = "P" end   -- (the map's own tools)
   local all = keys_page or tab == "tile" or t == "tile" or tab == "map" or t == "map"
   tab, keys_page = t, nil
   if all then
@@ -1644,6 +1776,7 @@ local function move_pointer(dx, dy)
   local step = (tab ~= "map" and in_canvas(mx, my)) and Z or S
   mouse(mx + dx * step, my + dy * step)
   mx, my = mouse()
+  if tab == "map" then mp.stroke_move() end   -- (what follows the pointer on the map)
 end
 
 local ACTIONS = {
@@ -1929,6 +2062,9 @@ start = function(name, size, exists, font_tiles)
   tiledef(T_GRID, grid_tile())
   tiledef(T_FRAMEB, box(RED, 0))
   tiledef(T_DIRTY, solid(RED))
+  local m = {}
+  for i = 0, S * S - 1 do m[i + 1] = ch((i % S + i // S) % 4 == 0 and YELLOW or 0) end   -- (yellow lines across it, slanting)
+  tiledef(T_MARK, table.concat(m))
   -- the map is the graphics file's: opened again when the map tab is
   map, map_dirty, lay, vx, vy, mapB, mflip = nil, false, 1, 0, 0, 0, 0
   map_undo, map_redo, map_over, mstroke, mpending, input, ask = {}, {}, {}, nil, nil, nil, nil
@@ -1964,45 +2100,49 @@ end
 
 -- ---- the program ----
 
-local name, size, exists = ask_file("DRAW.TGF")
-if not name then return end
-start(name, size, exists)
-while not quit do
-  waitframe()
-  local x, y, left, right, middle, wheel = mouse()
-  if x ~= mx or y ~= my then
-    mx, my = x, y
-    if tab == "map" then mp.stroke_move() else stroke_move() end
-  end
-  parallax(4, 0, 0, 320 - mx, 240 - my)   -- the pointer's tile (at 320, 240 on its map) at mx, my
-  local keyclick
-  local k = key()
-  while k and not quit do
-    local before = keyclick
-    on_key(k, function(b) keyclick = b end)
-    if keyclick and not before then
-      press(keyclick, true)
-      keyclick = nil
+-- (in a function of its own, whose locals do not count against the 200 the file's main function may have)
+local function run()
+  local name, size, exists = ask_file("DRAW.TGF")
+  if not name then return end
+  start(name, size, exists)
+  while not quit do
+    waitframe()
+    local x, y, left, right, middle, wheel = mouse()
+    if x ~= mx or y ~= my then
+      mx, my = x, y
+      if tab == "map" then mp.stroke_move() else stroke_move() end
     end
-    k = key()
-  end
-  if quit then break end
-  for b = 1, 2 do
-    if click(b == 1 and "left" or "right") and not ask and not input then press(b, false) end
-    local held = b == 1 and left or b == 2 and right
-    if stroke and stroke.btn == b and not held then stroke_end() end
-    if mstroke and mstroke.btn == b and not held then mp.stroke_end() end
-  end
-  if click("middle") and not keys_page then
-    if tab == "map" then
-      if mp.in_view(mx, my) then mp.pick() end
-    elseif in_canvas(mx, my) then
-      local px, py = canvas_xy()
-      A = pix[py * S + px + 1]
-      draw_colours()
+    parallax(4, 0, 0, 320 - mx, 240 - my)   -- the pointer's tile (at 320, 240 on its map) at mx, my
+    local keyclick
+    local k = key()
+    while k and not quit do
+      local before = keyclick
+      on_key(k, function(b) keyclick = b end)
+      if keyclick and not before then
+        press(keyclick, true)
+        keyclick = nil
+      end
+      k = key()
     end
+    if quit then break end
+    for b = 1, 2 do
+      if click(b == 1 and "left" or "right") and not ask and not input then press(b, false) end
+      local held = b == 1 and left or b == 2 and right
+      if stroke and stroke.btn == b and not held then stroke_end() end
+      if mstroke and mstroke.btn == b and not held then mp.stroke_end() end
+    end
+    if click("middle") and not keys_page then
+      if tab == "map" then
+        if mp.in_view(mx, my) then mp.pick() end
+      elseif in_canvas(mx, my) then
+        local px, py = canvas_xy()
+        A = pix[py * S + px + 1]
+        draw_colours()
+      end
+    end
+    if wheel ~= 0 then wheel_turned(wheel) end
+    draw_status()
   end
-  if wheel ~= 0 then wheel_turned(wheel) end
-  draw_status()
+  print("Left the editor" .. ((dirty or map_dirty) and " without saving." or "."))
 end
-print("Left the editor" .. ((dirty or map_dirty) and " without saving." or "."))
+run()

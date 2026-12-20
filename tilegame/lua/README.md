@@ -298,16 +298,22 @@ graphics). If there is no such file the map is new, with a layer of 64 × 32 til
     the view: 24 x 24 tiles        the sheet: left click tile A, right click tile B
     (12 x 12 of 16 pixels)
                                    P F L R    pen, fill, line, rectangle,
-                                   B K X Y    box, pick, flip A across, up and down
+                                   B K C V    box, pick, copy, paste
                                    1 2 3 4    the layers (blue: the one drawn; grey: there)
                                    G O M N    grid, the layer behind, wraps, size
-    A B  L1 64X32  LEVEL.MAP                  tiles A and B; the layer and its size
+    A B X Y L1 64X32  LEVEL.MAP               tiles A and B, flip A across, up and down; the layer and its size
     the status line: the cell under the pointer (X, Y and its tile), or what just happened
 
 - **Drawing**: the left button puts down tile A, which is the tile the other tabs draw (`,` `.` or a click in the sheet change it), the right
   one tile B (0 at first, so that it rubs out; a right click in the sheet, or `[` `]`); the middle one picks up the tile under it as A, with its
   flips. The tools are the drawing's, on the map's cells: pen, fill (the cells that are the same as the one clicked, joined to it), line,
   rectangle, box, pick. `X` and `Y` flip tile A as it is put down. A line or box from the keys takes a space at each end.
+- **Copy and paste**: `C`, then drag over the cells to copy (or a space at each end, moving the pointer between; the marked cells have yellow
+  lines across them). The right button cuts them instead: tile B takes their place. The tool is then `V`, paste: the copy follows the pointer,
+  its top left at the cell under it, and the left button puts it all down there; the right one puts down all but its tile 0s, which leave what
+  is there (a tree copied off the sky goes onto a wall without the sky). It can be put down again and again, on any layer, or on another map
+  (Ctrl+O), until something else is copied. With `V`, `X` and `Y` flip the copy (and each tile in it) across, and up and down; a blank tile 0
+  is left as it is.
 - **Moving**: `W` `A` `S` `D` scroll a tile at a time (with Shift, a view at a time), the wheel up and down; Home goes back to the top left.
 - **Layers**: `1` to `4` the layer to draw; a layer that is not there is made (after a `Y`) at the size of the one being drawn. `N` its size,
   typed as `64X32` (what fits is kept; `0` takes the layer away, if there is another), `M` whether it wraps (repeats for ever in a game),
@@ -513,5 +519,5 @@ prompt shows how many times that has happened and saves the details in `VIDEO.LO
 ## Limits
 
 A program can be as long as Lua's memory allows for what it compiles to (its text is read from the file a piece at a time, 512 bytes, and not kept:
-the sprite, tile and map editor's 67 KB of text compiles to about 140 KB of Lua memory on a 64-bit PC, less on the board's 32 bits). The prompt line is as long as the screen line allows, and a statement typed
+the sprite, tile and map editor's 73 KB of text compiles to about 150 KB of Lua memory on a 64-bit PC, less on the board's 32 bits). The prompt line is as long as the screen line allows, and a statement typed
 over several lines at most `TL_CHUNK_MAX` (4000) characters. There is one environment at a time (Lua's hook carries no pointer of its own).
