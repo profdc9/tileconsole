@@ -1109,21 +1109,28 @@ local function over_put(x, y, e)
   if entry_at(L, x, y) then map_over[y * L.w + x + 1] = e end
 end
 
+-- F: the cells joined to x, y that are as it is, all made e. Each is filled as it is listed (so that none is listed twice: the list stays short, 992
+-- cells at most for an empty layer of 64 x 32, where listing every neighbour and looking at it later lists 4726, 128 KB of Lua's memory).
 local function map_flood(x, y, e)
   local L = map_layer()
   local from = entry_at(L, x, y)
   if from == nil or from == e then return end
-  local stack = {x, y}
+  local stack = {}
+  local function visit(px, py)
+    if entry_at(L, px, py) == from then
+      map_put(px, py, e)
+      stack[#stack + 1] = px
+      stack[#stack + 1] = py
+    end
+  end
+  visit(x, y)
   while #stack > 0 do
     local py = table.remove(stack)
     local px = table.remove(stack)
-    if entry_at(L, px, py) == from then
-      map_put(px, py, e)
-      stack[#stack + 1] = px + 1; stack[#stack + 1] = py
-      stack[#stack + 1] = px - 1; stack[#stack + 1] = py
-      stack[#stack + 1] = px; stack[#stack + 1] = py + 1
-      stack[#stack + 1] = px; stack[#stack + 1] = py - 1
-    end
+    visit(px + 1, py)
+    visit(px - 1, py)
+    visit(px, py + 1)
+    visit(px, py - 1)
   end
 end
 

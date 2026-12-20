@@ -254,6 +254,9 @@ static void t_release(void *p)
     free(p);
 }
 
+static size_t lua_limit;   /* Lua's memory may not grow past this (0: no limit): it collects its garbage then, and tries again */
+static size_t lua_peak;    /* the most it had (set to lua_bytes to start counting) */
+
 static void *t_lua_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
 {
     (void)ud;
@@ -263,11 +266,18 @@ static void *t_lua_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
         free(ptr);
         return NULL;
     }
+    if (lua_limit && nsize > (ptr ? osize : 0) && lua_bytes + nsize > lua_limit) {
+        if (ptr)
+            lua_bytes += osize;
+        return NULL;
+    }
     void *p = realloc(ptr, nsize);
     if (p)
         lua_bytes += nsize;
     else if (ptr)
         lua_bytes += osize;
+    if (lua_bytes > lua_peak)
+        lua_peak = lua_bytes;
     return p;
 }
 
@@ -4131,6 +4141,31 @@ static void test_editor_map_copy_keys(void)
     CHECK(printed("keys 1 1 1 1 1 1 0 8"));
 }
 
+static size_t before_fill;   /* Lua's memory just before the fill, its garbage collected */
+static void script_map_fill(int f)
+{
+    if (f == 1)
+        mouse_to(160, 120, 0, 0);
+    else if (f == 6) {
+        tl_env_collect(&env);
+        lua_peak = before_fill = lua_bytes;
+        mouse_to(VIEW8(5, 5), PLAT_MOUSE_LEFT, PLAT_MOUSE_LEFT);
+    } else if (f == 7)
+        mouse_to(mouse_x, mouse_y, 0, 0);
+}
+
+/* The fill of a whole empty layer (64 x 32) lists each cell once: Lua's memory rises about 73 KB while it fills and saves (its list, the undo
+ * step); listing every neighbour of each cell and looking at it later made it rise 289 KB (a list of 4726 cells, 256 KB with 64-bit pointers) */
+static void test_editor_map_fill(void)
+{
+    fresh();
+    editor_run("MF.TGF\n8\n", "..{F4}.f.....^S..{ESC}", script_map_fill);
+    CHECK(lua_peak - before_fill < 150 * 1024);
+    CHECK(shows("Left the editor.") && !shows("without saving"));
+    run_check(COUNT_LUA "local L = readmap(\"MF.MAP\")[1]\nprint(\"fill \" .. count(L, 1))\n");
+    CHECK(printed("fill 2048"));
+}
+
 static void script_tile0(int f)
 {
     if (f == 1)
@@ -4169,6 +4204,7 @@ static void test_editor(void)
     test_editor_map_leave();
     test_editor_map_copy();
     test_editor_map_copy_keys();
+    test_editor_map_fill();
     test_editor_tile0();
     test_editor_group_sprites();
     test_editor_group();
