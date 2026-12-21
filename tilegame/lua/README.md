@@ -297,6 +297,23 @@ checks that `platmake.lua` makes the two files exactly.
 It is a cartridge as it is: copy `platgfx.lua` to `main.lua`, make the archive with `zip -0 platform.zip main.lua platform.tgf platform.map`,
 and `RUN platform.zip`.
 
+### One-way tiles in any direction: oneway.lua
+
+`examples/oneway.lua` is a small platformer whose tiles can be gone through one way only: planks to jump up through and stand on,
+grates to drop down through but not jump back up, and gates to walk through to the right only, or to the left only. Find the five
+gems; down and jump drops through a plank. The library's own one-way flag (2) only stops what comes down onto a tile, so these are made
+another way. Each is a trigger tile (flag 4), which stops nothing, and the program's own flags say which way it may not be entered:
+8 not going right, 16 not going left, 32 not going down, 64 not going up.
+
+The player moves across and then up or down with `actormove`. When a move reports a trigger touched (16), the program looks at the
+tiles the front of the player's box has just come into: the next column of tiles across, or the next row up or down (a move is less
+than a tile, so there is one at most). If one of them may not be entered that way, the program puts the player back up against that
+side of it, as a solid tile would have stopped it. A tile stops the player only at the side it is entered by, so a player half way
+through a gate can still go back. Its "standing" counts the top of a tile that may not be entered going down as ground, as it does a
+solid tile's.
+
+The level is text in the program: `#` stone, `=` plank, `v` grate, `>` and `<` the gates, `*` a gem, `P` the start.
+
 ## The sprite, tile and map editor
 
 `draw.lua` draws the tiles, sprites, palette, tile flags and animation tables of a graphics file (what `loadgfx` reads and `savegfx` writes),

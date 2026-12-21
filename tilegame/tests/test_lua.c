@@ -2170,6 +2170,102 @@ static void test_game_example_platform(void)
     CHECK(shows("Error") && shows("flag 32"));
 }
 
+/* examples/oneway.lua, played through btn and pressed by a script: runs of buttons held for some frames ("rj30" is right and jump for 30
+ * frames, "-20" nothing for 20, "d" is down), the player first put at tx, ty if tx is not -1. At the script's end the bot holds Select, which
+ * ends the program, and the program prints the state, the frames played, the gems, where the player is and whether it is on the ground. */
+static const char oneway_bot[] =
+    "local SCRIPT, TX, TY = \"%s\", %d, %d\n"
+    "local runs = {}\n"
+    "for tok in SCRIPT:gmatch(\"%%S+\") do\n"
+    "  local keys, n = tok:match(\"^([%%a%%-]*)(%%d+)$\")\n"
+    "  runs[#runs + 1] = {keys, tonumber(n)}\n"
+    "end\n"
+    "local run_i, left_in_run = 1, runs[1] and runs[1][2] or 0\n"
+    "local bot_at, now, before, placed = nil, {}, {}, false\n"
+    "local function think()\n"
+    "  if frames() == bot_at then return end\n"
+    "  bot_at = frames()\n"
+    "  before, now = now, {}\n"
+    "  local g = game\n"
+    "  if TX >= 0 and not placed then actorpos(g.p.a, TX, TY) placed = true end\n"
+    "  while run_i <= #runs and left_in_run == 0 do\n"
+    "    run_i = run_i + 1\n"
+    "    left_in_run = runs[run_i] and runs[run_i][2] or 0\n"
+    "  end\n"
+    "  if run_i > #runs then\n"
+    "    ended = ended or string.format(\"%%s %%d: gems %%d x %%s y %%s ground %%s\", g.state, g.frame, g.got, actorx(g.p.a), actory(g.p.a),\n"
+    "                                   tostring(g.p.on_ground))\n"
+    "    now.select = true\n"
+    "    return\n"
+    "  end\n"
+    "  local keys = runs[run_i][1]\n"
+    "  now.right, now.left, now.b, now.down = keys:find(\"r\") ~= nil, keys:find(\"l\") ~= nil, keys:find(\"j\") ~= nil, keys:find(\"d\") ~= nil\n"
+    "  left_in_run = left_in_run - 1\n"
+    "end\n"
+    "function btn(player, b) think() return now[b] or false end\n"
+    "function pressed(player, b) think() return (now[b] and not before[b]) or false end\n";
+
+static void run_oneway(const char *script, int tx, int ty)
+{
+    static char text[65536];
+    const int n = snprintf(text, sizeof text, oneway_bot, script, tx, ty);
+    snprintf(text + n, sizeof text - (size_t)n, "%s\nprint(ended)\n", read_example("oneway.lua"));
+    seed_count = 0;
+    run_program(text);
+    CHECK(printed("Ready.") && !shows("Error"));
+}
+
+/* Tiles that may be gone through one way only, made of trigger tiles and the program's flags: planks (not entered going down), grates (not
+ * going up), and gates to the right only and to the left only (not entered going left, going right). */
+static void test_game_example_oneway(void)
+{
+#define UP3 "j30 -10 j30 -10 j30 -10 "                                   /* from the start, up through the three planks */
+    /* planks: jumped up through, and stood on (feet at 176, 128 and 80) */
+    run_oneway("j30 -30", -1, -1);
+    CHECK(printed("playing 60: gems 0 x 32 y 160 ground true"));
+    run_oneway(UP3 "-1", -1, -1);
+    CHECK(printed("playing 121: gems 0 x 32 y 64 ground true"));
+    shot("oneway_start");
+    CHECK(image[72][40] == 'o' && image[80][40] == 'd' && image[176][40] == 'd');   /* the player on the top plank; the plank under it, and the lowest */
+    CHECK(image[72][160 + 7] == 'h' && image[72][160 + 1] == 'g');   /* the gate to the right only: an arrow, a stripe */
+    CHECK(image[8][4] == 252 && image[200][100] == 0);              /* the line at the top in white; the cave behind */
+    /* down and jump on a plank drops through it, into the room under it, to its gem; down alone does not; and it jumps back up through it */
+    run_oneway("j30 -10 j30 -10 r50 -20 dj1 -40", -1, -1);
+    CHECK(printed("playing 191: gems 1 x 108.8125 y 160 ground true"));
+    run_oneway("j30 -10 j30 -10 r50 -20 d20 -20", -1, -1);
+    CHECK(printed("playing 190: gems 0 x 108.6016 y 112 ground true"));
+    run_oneway("dj1 -40", -1, -1);                                     /* (on stone it is a jump: a hop, back onto the floor) */
+    CHECK(printed("playing 41: gems 0 x 32 y 208.9688 ground true"));
+    run_oneway("j30 -10 j30 -10 r50 -20 dj1 -40 j30 -30", -1, -1);
+    CHECK(printed("playing 251: gems 1 x 108.8125 y 112 ground true"));
+    /* the gate to the right only: through it, and back against it (the box's left edge at its right side, 176); half way into it, back out */
+    run_oneway(UP3 "r95 -20", -1, -1);
+    CHECK(printed("playing 235: gems 0 x 176.0781 y 64 ground true"));
+    run_oneway(UP3 "r95 -20 l60 -10", -1, -1);
+    CHECK(printed("playing 305: gems 0 x 173 y 64 ground true"));
+    run_oneway(UP3 "r90 l90", -1, -1);
+    CHECK(printed("playing 300: gems 0 x 52.26562 y 64 ground true"));
+    /* the grate: over it to the gem, back and down through it, and up against its underside (the box's top at 96) */
+    run_oneway(UP3 "r120 rj30 r20 -20 l40 -40 j17", -1, -1);
+    CHECK(printed("playing 407: gems 1 x 221 y 94 ground false"));
+    run_oneway(UP3 "r120 rj30 r20 -20 l40 -40 j30 -30", -1, -1);
+    CHECK(printed("playing 450: gems 1 x 221 y 144.5312 ground true"));
+    /* the gate to the left only: walked into from the start, the box stops with its right edge at its left side (160); from the other side,
+     * through it */
+    run_oneway("r120", -1, -1);
+    CHECK(printed("playing 120: gems 0 x 147.4688 y 208 ground true"));
+    run_oneway("l60", 200, 208);
+    CHECK(printed("playing 60: gems 0 x 123.6562 y 208 ground true"));
+    run_oneway("l36 r60", 200, 208);                                   /* all of the box in it (161 to 170), and back out to the right */
+    CHECK(printed("playing 96: gems 0 x 215.7344 y 208 ground true"));
+    /* all five gems */
+    run_oneway("j30 -10 j30 -10 r50 -20 dj1 -40 j30 -30 j30 -10 l80 r140 rj30 r20 -20 l40 -40 r40 -20 l70 -30 r80 -20", -1, -1);
+    CHECK(printed("done 891: gems 5 x 264.3438 y 208 ground true"));
+    CHECK(pixels('Y') > 200);                                          /* ALL GEMS! */
+    shot("oneway_done");
+#undef UP3
+}
+
 /* ---- sound ---- */
 
 static uint32_t tone_inc_of(uint32_t hz_q8) { return (uint32_t)(((uint64_t)hz_q8 << 24) / PLAT_AUDIO_RATE); }
@@ -3013,6 +3109,7 @@ static void test_game(void)
     test_game_layers();
     test_game_example_layers();
     test_game_example_platform();
+    test_game_example_oneway();
     test_file_functions();
     test_tile_flags_program();
 }
